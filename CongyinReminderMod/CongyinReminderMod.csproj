@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>CongyinReminderMod</AssemblyName>
+    <RootNamespace>CongyinReminderMod</RootNamespace>
+    <Version>2.0.0</Version>
+  </PropertyGroup>
+
+  <Target Name="ValidateGamePaths" BeforeTargets="ResolveReferences">
+    <Error Condition="'$(BepInExDir)' == ''" Text="请传入 -p:BepInExDir=游戏目录/BepInEx" />
+    <Error Condition="'$(GameManagedDir)' == ''" Text="请传入 -p:GameManagedDir=游戏_Data/Managed" />
+  </Target>
+
+  <ItemGroup>
+    <Reference Include="BepInEx" HintPath="$(BepInExDir)/core/BepInEx.dll" Private="false" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(GameManagedDir)/UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="UnityEngine.AudioModule" HintPath="$(GameManagedDir)/UnityEngine.AudioModule.dll" Private="false" />
+    <Reference Include="UnityEngine.IMGUIModule" HintPath="$(GameManagedDir)/UnityEngine.IMGUIModule.dll" Private="false" />
+    <Reference Include="UnityEngine.ImageConversionModule" HintPath="$(GameManagedDir)/UnityEngine.ImageConversionModule.dll" Private="false" />
+    <Reference Include="UnityEngine.UnityWebRequestModule" HintPath="$(GameManagedDir)/UnityEngine.UnityWebRequestModule.dll" Private="false" />
+    <Reference Include="UnityEngine.UnityWebRequestAudioModule" HintPath="$(GameManagedDir)/UnityEngine.UnityWebRequestAudioModule.dll" Private="false" />
+  </ItemGroup>
+</Project>

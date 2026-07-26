@@ -1,0 +1,59 @@
+camera:
+  index: 0
+  indexes: []               # 留空自动接入所有摄像头；填写后仅使用指定序号
+  probe_limit: 10
+  probe_interval_sec: 10
+  width: 1280
+  height: 720
+  fps: 30
+  reconnect_sec: 2
+  undistort: false
+  calibration_file: ""
+
+model:
+  detect: yolov8n.pt
+  pose: yolov8n-pose.pt
+  device: auto
+  image_size: 640
+  confidence: 0.35
+  infer_every_n_frames: 3
+
+behavior:
+  enabled: [phone, lying, away, sit_too_long]
+  phone_sec: 10
+  lying_sec: 20
+  away_sec: 300
+  sit_too_long_sec: 3000
+  vote_ratio: 0.7
+  cooldown_sec: 60
+  phone_wrist_distance_ratio: 0.20
+  head_down_ratio: 0.25
+  lying_torso_ratio: 0.85
+
+pomodoro:
+  enabled: true
+  focus_minutes: 50
+  rest_minutes: 10
+  pause_slacking_during_rest: true
+
+server:
+  host: 127.0.0.1
+  port: 8765
+  heartbeat_sec: 5
+
+video_stream:
+  enabled: true
+  fps: 5
+  jpeg_quality: 72
+  max_width: 640
+
+recording:
+  enabled: false
+  save_dir: ./clips
+  pre_seconds: 5
+  post_seconds: 5
+  fps: 10
+
+ui:
+  preview: true
+  draw_keypoints: true
