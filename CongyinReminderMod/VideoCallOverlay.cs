@@ -138,13 +138,13 @@ namespace CongyinReminderMod
             Rect fitted;
             if (textureAspect > viewportAspect)
             {
-                var height = viewport.width / textureAspect;
-                fitted = new Rect(viewport.x, viewport.y + (viewport.height - height) / 2f, viewport.width, height);
+                var fittedHeight = viewport.width / textureAspect;
+                fitted = new Rect(viewport.x, viewport.y + (viewport.height - fittedHeight) / 2f, viewport.width, fittedHeight);
             }
             else
             {
-                var width = viewport.height * textureAspect;
-                fitted = new Rect(viewport.x + (viewport.width - width) / 2f, viewport.y, width, viewport.height);
+                var fittedWidth = viewport.height * textureAspect;
+                fitted = new Rect(viewport.x + (viewport.width - fittedWidth) / 2f, viewport.y, fittedWidth, viewport.height);
             }
             var uv = _settings.MirrorCameraVideo.Value
                 ? new Rect(1f, 0f, -1f, 1f)

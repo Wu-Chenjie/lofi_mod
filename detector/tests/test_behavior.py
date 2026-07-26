@@ -58,6 +58,19 @@ class BehaviorEngineTests(unittest.TestCase):
         output = engine.update(obs(100, phone_near_hand=True, head_down=True))
         self.assertFalse(output.events)
 
+    def test_camera_outage_does_not_count_as_away_time(self) -> None:
+        engine = self.make_engine(sit_too_long_sec=4)
+        for t in range(4):
+            engine.update(obs(t))
+        engine.update(obs(4, person_present=False))
+
+        engine.mark_unavailable()
+        engine.update(obs(100, person_present=False))
+        engine.update(obs(101))
+        output = engine.update(obs(102))
+
+        self.assertEqual(["sit_too_long"], [event.behavior for event in output.events])
+
     def test_multiple_cameras_are_merged_without_cross_camera_phone_match(self) -> None:
         merged = merge_observations(
             [

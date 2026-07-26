@@ -110,4 +110,9 @@ def load_config(path: str | Path) -> AppConfig:
     config_path = Path(path).expanduser().resolve()
     with config_path.open("r", encoding="utf-8") as handle:
         raw = yaml.safe_load(handle) or {}
-    return AppConfig.model_validate(raw)
+    config = AppConfig.model_validate(raw)
+    recording_dir = Path(config.recording.save_dir).expanduser()
+    if not recording_dir.is_absolute():
+        recording_dir = config_path.parent / recording_dir
+    config.recording.save_dir = str(recording_dir.resolve())
+    return config

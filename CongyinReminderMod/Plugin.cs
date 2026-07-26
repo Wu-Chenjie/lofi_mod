@@ -51,7 +51,7 @@ namespace CongyinReminderMod
                 }
                 else if (message.Type == "event" || message.Type == "state")
                     _cameraReady = true;
-                if (message.Type == "state" && !string.IsNullOrEmpty(message.State))
+                if (!string.IsNullOrEmpty(message.State))
                     _phase = message.State;
                 _player.Handle(message);
             }

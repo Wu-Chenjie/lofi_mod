@@ -165,6 +165,7 @@ class BehaviorEngine:
             rule.reset()
         self._last_observation_at = None
         self._last_focus_hit = False
+        self._away_since = None
 
     def apply_thresholds(self, thresholds: dict[str, float]) -> dict[str, float]:
         applied: dict[str, float] = {}

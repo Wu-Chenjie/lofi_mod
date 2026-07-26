@@ -161,15 +161,20 @@ async def run(config: AppConfig, force_no_preview: bool = False) -> None:
             return {"type": "pong", "timestamp": int(time.time())}
         return {"type": "error", "message": f"未知控制消息: {message_type!r}"}
 
+    def server_status() -> dict[str, Any]:
+        camera_indexes = active_camera_indexes()
+        return {
+            "camera_ready": bool(camera_indexes),
+            "camera_indexes": camera_indexes,
+            "state": engine.state,
+        }
+
     server = NotificationServer(
         config.server.host,
         config.server.port,
         config.server.heartbeat_sec,
         handle_control,
-        lambda: {
-            "camera_ready": bool(active_camera_indexes()),
-            "camera_indexes": active_camera_indexes(),
-        },
+        server_status,
     )
     preview = config.ui.preview and not force_no_preview
     try:

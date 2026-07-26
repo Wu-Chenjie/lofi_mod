@@ -52,6 +52,14 @@ class NotificationServer:
         self._clients.add(websocket)
         log.info("Mod/调试客户端已连接，当前 %s 个客户端", len(self._clients))
         try:
+            if self.status_provider:
+                await websocket.send(
+                    json.dumps(
+                        heartbeat_message(self.status_provider()),
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
+                )
             async for raw in websocket:
                 try:
                     message = json.loads(raw)
