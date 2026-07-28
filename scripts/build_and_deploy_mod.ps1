@@ -20,9 +20,14 @@ if (-not $managed) {
     throw "未找到 *_Data/Managed。本项目当前针对 Unity Mono + BepInEx 5；若游戏是 IL2CPP，需要改用 BepInEx 6 IL2CPP 适配。"
 }
 $requiredUnityModules = @(
+    "UnityEngine.dll",
+    "UnityEngine.AnimationModule.dll",
     "UnityEngine.AudioModule.dll",
     "UnityEngine.IMGUIModule.dll",
     "UnityEngine.ImageConversionModule.dll",
+    "UnityEngine.InputLegacyModule.dll",
+    "UnityEngine.JSONSerializeModule.dll",
+    "UnityEngine.TextRenderingModule.dll",
     "UnityEngine.UnityWebRequestModule.dll",
     "UnityEngine.UnityWebRequestAudioModule.dll"
 )
@@ -37,7 +42,7 @@ if ($LASTEXITCODE -ne 0) { throw "Mod 编译失败" }
 
 $destination = Join-Path $bepInEx "plugins/CongyinReminder"
 New-Item -ItemType Directory -Force -Path $destination | Out-Null
-$dll = Join-Path $root "CongyinReminderMod/bin/$Configuration/netstandard2.0/CongyinReminderMod.dll"
+$dll = Join-Path $root "CongyinReminderMod/bin/$Configuration/netstandard2.1/CongyinReminderMod.dll"
 Copy-Item $dll $destination -Force
 $audioSource = Join-Path $root "CongyinReminderMod/audio"
 Copy-Item $audioSource $destination -Recurse -Force

@@ -78,7 +78,8 @@ namespace CongyinReminderMod
                 using (var request = UnityWebRequestMultimedia.GetAudioClip(new Uri(path).AbsoluteUri, AudioTypeFor(path)))
                 {
                     yield return request.SendWebRequest();
-                    if (request.isNetworkError || request.isHttpError)
+                    if (request.result == UnityWebRequest.Result.ConnectionError ||
+                        request.result == UnityWebRequest.Result.ProtocolError)
                     {
                         _log.LogWarning("提示音加载失败: " + request.error + " (" + path + ")");
                         PlayFallbackChime();

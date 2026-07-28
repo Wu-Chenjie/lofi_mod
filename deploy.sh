@@ -109,9 +109,14 @@ if [[ -z "$MANAGED_DIR" ]]; then
 fi
 
 required_modules=(
+    UnityEngine.dll
+    UnityEngine.AnimationModule.dll
     UnityEngine.AudioModule.dll
     UnityEngine.IMGUIModule.dll
     UnityEngine.ImageConversionModule.dll
+    UnityEngine.InputLegacyModule.dll
+    UnityEngine.JSONSerializeModule.dll
+    UnityEngine.TextRenderingModule.dll
     UnityEngine.UnityWebRequestModule.dll
     UnityEngine.UnityWebRequestAudioModule.dll
 )
@@ -213,7 +218,7 @@ dotnet build "$DOTNET_PROJECT" \
     "-p:BepInExDir=$DOTNET_BEPINEX_DIR" \
     "-p:GameManagedDir=$DOTNET_MANAGED_DIR"
 
-MOD_DLL="$ROOT_DIR/CongyinReminderMod/bin/$CONFIGURATION/netstandard2.0/CongyinReminderMod.dll"
+MOD_DLL="$ROOT_DIR/CongyinReminderMod/bin/$CONFIGURATION/netstandard2.1/CongyinReminderMod.dll"
 if [[ ! -f "$MOD_DLL" ]]; then
     printf '编译完成但未找到输出：%s\n' "$MOD_DLL" >&2
     exit 1
