@@ -8,7 +8,9 @@ __pycache__/
 .venv/
 venv/
 detector/clips/
+detector/logs/
 detector/models/
+.superpowers/
 *.pt
 *.onnx
 *.engine
