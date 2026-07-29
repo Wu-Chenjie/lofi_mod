@@ -11,6 +11,7 @@ detector/clips/
 detector/logs/
 detector/models/
 .superpowers/
+.worktrees/
 *.pt
 *.onnx
 *.engine
