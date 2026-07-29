@@ -13,6 +13,8 @@ class Observation:
     person_present: bool
     phone_near_hand: bool = False
     head_down: bool = False
+    phone_strong: bool = False
+    phone_weak: bool = False
     lying_pose: bool = False
     confidence: float = 0.0
 
@@ -21,23 +23,30 @@ def merge_observations(observations: list[Observation], timestamp: float) -> Obs
     """合并同一时刻的多摄像头观察；组合行为必须在同一路画面内成立。"""
     if not observations:
         return Observation(timestamp=timestamp, person_present=False)
-    phone_hit = any(
-        observation.phone_near_hand and observation.head_down
-        for observation in observations
-    )
+    def strong_for(item: Observation) -> bool:
+        return item.phone_strong or (item.phone_near_hand and item.head_down)
+
+    phone_strong = any(strong_for(item) for item in observations)
+    phone_weak = any(item.phone_weak for item in observations)
     lying_hit = any(observation.lying_pose for observation in observations)
     relevant_confidences = [
         observation.confidence
         for observation in observations
         if observation.person_present
-        or (observation.phone_near_hand and observation.head_down)
+        or strong_for(observation)
+        or observation.phone_weak
         or observation.lying_pose
     ]
     return Observation(
         timestamp=timestamp,
         person_present=any(observation.person_present for observation in observations),
-        phone_near_hand=phone_hit,
-        head_down=phone_hit,
+        phone_near_hand=any(
+            item.phone_near_hand and (strong_for(item) or item.phone_weak)
+            for item in observations
+        ),
+        head_down=any(item.head_down and strong_for(item) for item in observations),
+        phone_strong=phone_strong,
+        phone_weak=phone_weak,
         lying_pose=lying_hit,
         confidence=max(relevant_confidences, default=0.0),
     )
@@ -109,6 +118,154 @@ class TemporalRule:
 
 
 @dataclass(frozen=True, slots=True)
+class PhoneWindowProgress:
+    elapsed_sec: float
+    duration_sec: float
+    vote_ratio: float
+    required_vote_ratio: float
+
+
+@dataclass(frozen=True, slots=True)
+class PhoneRuleProgress:
+    strong: PhoneWindowProgress
+    weak: PhoneWindowProgress
+    latched: bool
+
+
+class PhoneTemporalRule:
+    """强弱两套时间窗共享一次 phone 锁存与冷却。"""
+
+    MAX_SAMPLE_GAP_SEC = 5.0
+
+    def __init__(
+        self,
+        strong_duration_sec: float,
+        strong_vote_ratio: float,
+        weak_duration_sec: float,
+        weak_vote_ratio: float,
+        cooldown_sec: float,
+    ) -> None:
+        self.strong_duration_sec = strong_duration_sec
+        self.strong_vote_ratio = strong_vote_ratio
+        self.weak_duration_sec = weak_duration_sec
+        self.weak_vote_ratio = weak_vote_ratio
+        self.cooldown_sec = cooldown_sec
+        self._strong_samples: deque[tuple[float, bool, float]] = deque()
+        self._weak_samples: deque[tuple[float, bool, float]] = deque()
+        self._latched = False
+        self._last_emitted = float("-inf")
+
+    def reset(self) -> None:
+        self._strong_samples.clear()
+        self._weak_samples.clear()
+        self._latched = False
+
+    def progress(self) -> PhoneRuleProgress:
+        return PhoneRuleProgress(
+            strong=self._progress_for(
+                self._strong_samples,
+                self.strong_duration_sec,
+                self.strong_vote_ratio,
+            ),
+            weak=self._progress_for(
+                self._weak_samples,
+                self.weak_duration_sec,
+                self.weak_vote_ratio,
+            ),
+            latched=self._latched,
+        )
+
+    def update(
+        self, now: float, strong: bool, weak: bool, confidence: float
+    ) -> EventMessage | None:
+        if self._weak_samples:
+            gap = now - self._weak_samples[-1][0]
+            if gap < 0 or gap > self.MAX_SAMPLE_GAP_SEC:
+                self.reset()
+
+        combined = strong or weak
+        self._strong_samples.append((now, strong, confidence))
+        self._weak_samples.append((now, combined, confidence))
+        self._prune(self._strong_samples, now - self.strong_duration_sec)
+        self._prune(self._weak_samples, now - self.weak_duration_sec)
+
+        recent = list(self._weak_samples)[-3:]
+        if len(recent) == 3 and all(not sample[1] for sample in recent):
+            self._latched = False
+
+        if self._latched or now - self._last_emitted < self.cooldown_sec:
+            return None
+
+        matched = self._window_hits(
+            self._strong_samples,
+            self.strong_duration_sec,
+            self.strong_vote_ratio,
+            strong,
+        )
+        duration = self.strong_duration_sec
+        if matched is None:
+            matched = self._window_hits(
+                self._weak_samples,
+                self.weak_duration_sec,
+                self.weak_vote_ratio,
+                combined,
+            )
+            duration = self.weak_duration_sec
+        if matched is None:
+            return None
+
+        self._latched = True
+        self._last_emitted = now
+        mean_confidence = sum(sample[2] for sample in matched) / len(matched)
+        first_hit_at = next(sample[0] for sample in matched if sample[1])
+        return EventMessage(
+            behavior="phone",
+            confidence=round(mean_confidence, 3),
+            duration_sec=round(max(now - first_hit_at, duration), 1),
+        )
+
+    @staticmethod
+    def _prune(
+        samples: deque[tuple[float, bool, float]], cutoff: float
+    ) -> None:
+        while len(samples) > 1 and samples[1][0] <= cutoff:
+            samples.popleft()
+
+    @staticmethod
+    def _window_hits(
+        samples: deque[tuple[float, bool, float]],
+        duration_sec: float,
+        vote_ratio: float,
+        current_hit: bool,
+    ) -> list[tuple[float, bool, float]] | None:
+        if len(samples) < 2 or not current_hit:
+            return None
+        if samples[-1][0] - samples[0][0] < duration_sec:
+            return None
+        hits = [sample for sample in samples if sample[1]]
+        if len(hits) / len(samples) < vote_ratio:
+            return None
+        return hits
+
+    @staticmethod
+    def _progress_for(
+        samples: deque[tuple[float, bool, float]],
+        duration_sec: float,
+        required_vote_ratio: float,
+    ) -> PhoneWindowProgress:
+        if not samples:
+            return PhoneWindowProgress(0.0, duration_sec, 0.0, required_vote_ratio)
+        elapsed = min(duration_sec, max(0.0, samples[-1][0] - samples[0][0]))
+        hits = sum(1 for _timestamp, hit, _confidence in samples if hit)
+        return PhoneWindowProgress(
+            elapsed_sec=elapsed,
+            duration_sec=duration_sec,
+            vote_ratio=hits / len(samples),
+            required_vote_ratio=required_vote_ratio,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class EngineOutput:
     events: tuple[EventMessage, ...]
     state_changed: bool
@@ -121,6 +278,9 @@ class BehaviorEngine:
         self,
         enabled: Iterable[str],
         phone_sec: float,
+        phone_strong_vote_ratio: float,
+        phone_weak_sec: float,
+        phone_weak_vote_ratio: float,
         lying_sec: float,
         away_sec: float,
         sit_too_long_sec: float,
@@ -132,10 +292,16 @@ class BehaviorEngine:
         pause_during_rest: bool = True,
     ) -> None:
         self.enabled = set(enabled)
+        self._phone_rule = PhoneTemporalRule(
+            phone_sec,
+            phone_strong_vote_ratio,
+            phone_weak_sec,
+            phone_weak_vote_ratio,
+            cooldown_sec,
+        )
         self._rules = {
             name: TemporalRule(BehaviorRule(name, duration, vote_ratio, cooldown_sec))
             for name, duration in {
-                "phone": phone_sec,
                 "lying": lying_sec,
                 "away": away_sec,
             }.items()
@@ -163,13 +329,40 @@ class BehaviorEngine:
         """摄像头/推理不可用时清除连续判定，不把空档算进行为时长。"""
         for rule in self._rules.values():
             rule.reset()
+        self.reset_phone_evidence()
         self._last_observation_at = None
         self._last_focus_hit = False
         self._away_since = None
 
+    def reset_phone_evidence(self) -> None:
+        """摄像头拓扑变化时只清空跨帧手机证据。"""
+        self._phone_rule.reset()
+
+    @property
+    def phone_progress(self) -> PhoneRuleProgress:
+        return self._phone_rule.progress()
+
     def apply_thresholds(self, thresholds: dict[str, float]) -> dict[str, float]:
         applied: dict[str, float] = {}
         for key, value in thresholds.items():
+            if key in {"phone_sec", "phone_weak_sec"} and value > 0:
+                self._phone_rule = PhoneTemporalRule(
+                    strong_duration_sec=(
+                        float(value)
+                        if key == "phone_sec"
+                        else self._phone_rule.strong_duration_sec
+                    ),
+                    strong_vote_ratio=self._phone_rule.strong_vote_ratio,
+                    weak_duration_sec=(
+                        float(value)
+                        if key == "phone_weak_sec"
+                        else self._phone_rule.weak_duration_sec
+                    ),
+                    weak_vote_ratio=self._phone_rule.weak_vote_ratio,
+                    cooldown_sec=self._phone_rule.cooldown_sec,
+                )
+                applied[key] = float(value)
+                continue
             if key == "sit_too_long_sec" and value > 0:
                 self.sit_too_long_sec = float(value)
                 applied[key] = float(value)
@@ -185,7 +378,7 @@ class BehaviorEngine:
         return applied
 
     def set_enabled(self, enabled: Iterable[str]) -> list[str]:
-        allowed = set(self._rules) | {"sit_too_long"}
+        allowed = set(self._rules) | {"phone", "sit_too_long"}
         self.enabled = set(enabled) & allowed
         return sorted(self.enabled)
 
@@ -209,13 +402,18 @@ class BehaviorEngine:
         self._phase_started = now
         for rule in self._rules.values():
             rule.reset()
+        self._phone_rule.reset()
         return True
 
     def _update_focus_time(self, observation: Observation) -> None:
         now = observation.timestamp
         focused = (
             observation.person_present
-            and not (observation.phone_near_hand and observation.head_down)
+            and not (
+                observation.phone_strong
+                or observation.phone_weak
+                or (observation.phone_near_hand and observation.head_down)
+            )
             and not observation.lying_pose
         )
 
@@ -271,10 +469,12 @@ class BehaviorEngine:
             )
             self._sit_event_sent = True
 
+        phone_strong = observation.phone_strong or (
+            observation.phone_near_hand and observation.head_down
+        )
+        phone_strong = observation.person_present and phone_strong
+        phone_weak = observation.person_present and observation.phone_weak
         conditions = {
-            "phone": observation.person_present
-            and observation.phone_near_hand
-            and observation.head_down,
             "lying": observation.person_present and observation.lying_pose,
             "away": not observation.person_present,
         }
@@ -282,7 +482,13 @@ class BehaviorEngine:
             # 静音/休息结束后重新累计完整时长，避免一恢复就立刻提醒。
             for rule in self._rules.values():
                 rule.reset()
+            self._phone_rule.reset()
         else:
+            phone_event = self._phone_rule.update(
+                now, phone_strong, phone_weak, observation.confidence
+            )
+            if phone_event and "phone" in self.enabled:
+                events.append(phone_event)
             for name, rule in self._rules.items():
                 event = rule.update(now, conditions[name], observation.confidence)
                 if event and name in self.enabled:

@@ -1,15 +1,20 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 from math import hypot
 from typing import Any
 
 import cv2
 import numpy as np
+import torch
 from ultralytics import YOLO
 
 from .behavior import Observation
 from .config import BehaviorConfig, ModelConfig
+
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,19 +51,57 @@ class VisionInference:
         self.behavior = behavior
         self.detect_model = YOLO(model.detect)
         self.pose_model = YOLO(model.pose)
-        self.device: Any = None if model.device == "auto" else model.device
+        self.device: Any = (
+            (0 if torch.cuda.is_available() else "cpu")
+            if model.device == "auto"
+            else model.device
+        )
+        self.half = self.device != "cpu"
+        log.info(
+            "推理设备: %s (%s)，Detect=%s，Pose=%s",
+            self.device,
+            "FP16" if self.half else "FP32",
+            model.detect,
+            model.pose,
+        )
 
     def infer(self, frame: np.ndarray, timestamp: float) -> InferenceResult:
-        common = dict(
-            source=frame,
-            imgsz=self.config.image_size,
-            conf=self.config.confidence,
+        return self.infer_batch({0: frame}, timestamp)[0]
+
+    def infer_batch(
+        self, frames: dict[int, np.ndarray], timestamp: float
+    ) -> dict[int, InferenceResult]:
+        if not frames:
+            return {}
+        ordered = sorted(frames.items())
+        sources = [frame for _, frame in ordered]
+        detect_results = self.detect_model.predict(
+            source=sources,
+            imgsz=self.config.detect_image_size,
+            conf=self.config.detect_confidence,
+            classes=[0, 67],
             device=self.device,
+            half=self.half,
             verbose=False,
         )
-        detect_result = self.detect_model.predict(**common)[0]
-        pose_result = self.pose_model.predict(**common)[0]
+        pose_results = self.pose_model.predict(
+            source=sources,
+            imgsz=self.config.pose_image_size,
+            conf=self.config.pose_confidence,
+            device=self.device,
+            half=self.half,
+            verbose=False,
+        )
+        return {
+            camera_index: self._build_result(frame, timestamp, detect, pose)
+            for (camera_index, frame), detect, pose in zip(
+                ordered, detect_results, pose_results, strict=True
+            )
+        }
 
+    def _build_result(
+        self, frame: np.ndarray, timestamp: float, detect_result: Any, pose_result: Any
+    ) -> InferenceResult:
         person_boxes: list[Box] = []
         phone_boxes: list[Box] = []
         if detect_result.boxes is not None:
@@ -77,23 +120,28 @@ class VisionInference:
                 person_boxes, key=lambda box: (box.x2 - box.x1) * (box.y2 - box.y1)
             )
 
+        phone_strong = False
+        phone_weak = False
         phone_near_hand = False
         head_down = False
         lying_pose = False
         confidence = person_box.confidence if person_box else 0.0
         if person_box is not None and keypoints is not None:
-            phone_near_hand, phone_conf = self._phone_near_wrist(
+            phone_strong, phone_weak, phone_near_hand, phone_conf = self._classify_phone(
                 phone_boxes, person_box, keypoints
             )
             head_down = self._head_down(keypoints)
             lying_pose = self._lying(keypoints)
-            confidence = min(confidence, phone_conf) if phone_near_hand else confidence
+            if phone_strong or phone_weak:
+                confidence = min(confidence, phone_conf)
 
         observation = Observation(
             timestamp=timestamp,
             person_present=person_box is not None,
             phone_near_hand=phone_near_hand,
             head_down=head_down,
+            phone_strong=phone_strong,
+            phone_weak=phone_weak,
             lying_pose=lying_pose,
             confidence=max(0.0, min(1.0, confidence)),
         )
@@ -104,6 +152,7 @@ class VisionInference:
             phone_boxes=phone_boxes,
             keypoints=keypoints,
         )
+
     @staticmethod
     def _largest_pose(result: Any) -> tuple[Box | None, np.ndarray | None]:
         if result.boxes is None or result.keypoints is None or len(result.boxes) == 0:
@@ -124,9 +173,9 @@ class VisionInference:
         x, y, confidence = keypoints[index]
         return (float(x), float(y)) if confidence >= 0.25 else None
 
-    def _phone_near_wrist(
+    def _classify_phone(
         self, phones: list[Box], person: Box, keypoints: np.ndarray
-    ) -> tuple[bool, float]:
+    ) -> tuple[bool, bool, bool, float]:
         wrists = [
             point
             for point in (
@@ -135,9 +184,25 @@ class VisionInference:
             )
             if point is not None
         ]
-        if not wrists:
-            return False, 0.0
         max_distance = person.diagonal * self.behavior.phone_wrist_distance_ratio
+        head_reliable, head_down = self._head_down_state(keypoints)
+        nose = self._valid_point(keypoints, 0)
+        shoulders = [
+            point
+            for point in (
+                self._valid_point(keypoints, 5),
+                self._valid_point(keypoints, 6),
+            )
+            if point is not None
+        ]
+        anchors = [point for point in [nose] if point is not None]
+        if shoulders:
+            anchors.append(
+                (
+                    sum(point[0] for point in shoulders) / len(shoulders),
+                    sum(point[1] for point in shoulders) / len(shoulders),
+                )
+            )
         for phone in phones:
             cx, cy = phone.center
             # 排除画面中与主体完全无关的手机。
@@ -147,25 +212,42 @@ class VisionInference:
                 person.x1 - margin_x <= cx <= person.x2 + margin_x
                 and person.y1 - margin_y <= cy <= person.y2 + margin_y
             )
-            if belongs_to_person and any(
+            if not belongs_to_person:
+                continue
+            near_wrist = any(
                 hypot(cx - wx, cy - wy) <= max_distance for wx, wy in wrists
-            ):
-                return True, phone.confidence
-        return False, 0.0
+            )
+            if near_wrist:
+                strong = head_reliable and head_down
+                weak = strong or not head_reliable
+                if strong or weak:
+                    return strong, weak, True, phone.confidence
+                continue
+            upper_body_bottom = person.y1 + (person.y2 - person.y1) * 0.60
+            near_upper_anchor = any(
+                hypot(cx - ax, cy - ay) <= person.diagonal * 0.35
+                for ax, ay in anchors
+            )
+            if not wrists and cy <= upper_body_bottom and near_upper_anchor:
+                return False, True, False, phone.confidence
+        return False, False, False, 0.0
 
-    def _head_down(self, keypoints: np.ndarray) -> bool:
+    def _head_down_state(self, keypoints: np.ndarray) -> tuple[bool, bool]:
         nose = self._valid_point(keypoints, 0)
         shoulders = [
             self._valid_point(keypoints, 5), self._valid_point(keypoints, 6)
         ]
         hips = [self._valid_point(keypoints, 11), self._valid_point(keypoints, 12)]
         if nose is None or any(point is None for point in shoulders + hips):
-            return False
+            return False, False
         shoulder_y = sum(point[1] for point in shoulders if point) / 2
         hip_y = sum(point[1] for point in hips if point) / 2
         torso = max(abs(hip_y - shoulder_y), 1.0)
         head_clearance = (shoulder_y - nose[1]) / torso
-        return head_clearance < self.behavior.head_down_ratio
+        return True, head_clearance < self.behavior.head_down_ratio
+
+    def _head_down(self, keypoints: np.ndarray) -> bool:
+        return self._head_down_state(keypoints)[1]
 
     def _lying(self, keypoints: np.ndarray) -> bool:
         shoulders = [
@@ -183,7 +265,7 @@ class VisionInference:
         return horizontal > 1 and vertical / horizontal < self.behavior.lying_torso_ratio
 
 
-def draw_debug(result: InferenceResult, state: str) -> np.ndarray:
+def draw_debug(result: InferenceResult, state: str, metrics: str = "") -> np.ndarray:
     frame = result.frame.copy()
     if result.person_box:
         box = result.person_box
@@ -203,11 +285,53 @@ def draw_debug(result: InferenceResult, state: str) -> np.ndarray:
             if confidence >= 0.25:
                 cv2.circle(frame, (int(x), int(y)), 3, (255, 180, 0), -1)
     flags = result.observation
-    label = (
+    wrists_visible = result.keypoints is not None and any(
+        VisionInference._valid_point(result.keypoints, index) is not None
+        for index in (9, 10)
+    )
+    first_line = (
         f"{state.upper()} person={int(flags.person_present)} "
-        f"phone={int(flags.phone_near_hand)} head_down={int(flags.head_down)} "
+        f"phone={int(bool(result.phone_boxes))} wrist={int(wrists_visible)} "
+        f"head_down={int(flags.head_down)}"
+    )
+    second_line = (
+        f"strong={int(flags.phone_strong)} weak={int(flags.phone_weak)} "
         f"lying={int(flags.lying_pose)}"
     )
-    cv2.rectangle(frame, (8, 8), (min(frame.shape[1] - 8, 760), 42), (0, 0, 0), -1)
-    cv2.putText(frame, label, (16, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2)
+    overlay_bottom = 86 if metrics else 64
+    cv2.rectangle(
+        frame,
+        (8, 8),
+        (min(frame.shape[1] - 8, 1120), overlay_bottom),
+        (0, 0, 0),
+        -1,
+    )
+    cv2.putText(
+        frame,
+        first_line,
+        (16, 31),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.58,
+        (255, 255, 255),
+        2,
+    )
+    cv2.putText(
+        frame,
+        second_line,
+        (16, 55),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.58,
+        (255, 255, 255),
+        2,
+    )
+    if metrics:
+        cv2.putText(
+            frame,
+            metrics,
+            (16, 78),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.48,
+            (210, 230, 255),
+            1,
+        )
     return frame

@@ -15,6 +15,7 @@ namespace CongyinReminderMod
         private readonly ManualLogSource _log;
         private readonly ModSettings _settings;
         private readonly GameApiBridge _bridge;
+        private readonly NativeClickReactionBridge _nativeClick;
         private readonly AudioSource _audio;
         private readonly Dictionary<string, AudioClip> _clips = new Dictionary<string, AudioClip>();
         private AudioClip? _fallbackClip;
@@ -27,6 +28,7 @@ namespace CongyinReminderMod
             _log = log;
             _settings = settings;
             _bridge = new GameApiBridge(log, settings);
+            _nativeClick = new NativeClickReactionBridge(log);
             _audio = owner.gameObject.AddComponent<AudioSource>();
             _audio.playOnAwake = false;
             _audio.ignoreListenerPause = true;
@@ -40,6 +42,9 @@ namespace CongyinReminderMod
             _overlay = "聪音：" + text;
             _overlayUntil = Time.unscaledTime + Math.Max(1f, _settings.OverlaySeconds.Value);
             _log.LogInfo($"收到提醒 {message.Behavior}，持续 {message.DurationSec:0.0}s，置信度 {message.Confidence:0.00}");
+
+            if (ReminderRoute.ShouldTryNativeClick(message.Behavior) && _nativeClick.TryReact())
+                return;
 
             _bridge.TryTriggerAnimation(message.Behavior);
             if (!_bridge.TryPlayVoice(message.Behavior))

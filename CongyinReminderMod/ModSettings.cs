@@ -12,6 +12,7 @@ namespace CongyinReminderMod
         public ConfigEntry<float> OverlaySeconds { get; }
         public ConfigEntry<float> Volume { get; }
         public ConfigEntry<KeyCode> TestKey { get; }
+        public ConfigEntry<bool> EnableDebugHotkeys { get; }
         public ConfigEntry<bool> ShowCameraVideo { get; }
         public ConfigEntry<float> CameraHeight { get; }
         public ConfigEntry<bool> MirrorCameraVideo { get; }
@@ -44,6 +45,9 @@ namespace CongyinReminderMod
             OverlaySeconds = config.Bind("提醒", "OverlaySeconds", 5f, "角标显示秒数");
             Volume = config.Bind("提醒", "Volume", 0.85f, "自定义提示音音量（0-1）");
             TestKey = config.Bind("调试", "TestKey", KeyCode.F8, "在游戏内模拟一次玩手机提醒");
+            EnableDebugHotkeys = config.Bind(
+                "调试", "EnableHotkeys", false,
+                "启用 F8 测试提醒和 F9 视频布局重置；正常使用保持关闭");
             ShowCameraVideo = config.Bind("视频通话", "Enabled", true, "在游戏画面顶部显示所有摄像头");
             CameraHeight = config.Bind("视频通话", "CameraHeight", 200f, "单个摄像头画面的目标高度");
             MirrorCameraVideo = config.Bind("视频通话", "Mirror", true, "像视频通话一样水平镜像画面");

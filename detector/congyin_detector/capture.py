@@ -86,9 +86,15 @@ class CameraWorker:
         self._frame: np.ndarray | None = None
         self._captured_at = float("-inf")
         self._last_error = ""
+        self._started = False
+        self._lifecycle_lock = threading.Lock()
 
     def start(self) -> None:
-        self._thread.start()
+        with self._lifecycle_lock:
+            if self._started:
+                return
+            self._started = True
+            self._thread.start()
 
     def _run(self) -> None:
         while not self._stop.is_set():
@@ -113,8 +119,14 @@ class CameraWorker:
             return self._sequence, self._frame, self._captured_at, self._last_error
 
     def stop(self) -> None:
-        self._stop.set()
-        self._thread.join(timeout=max(2.0, self._reconnect_sec + 0.5))
+        with self._lifecycle_lock:
+            if not self._started:
+                self._camera.close()
+                return
+            self._started = False
+            self._stop.set()
+            thread = self._thread
+        thread.join(timeout=max(2.0, self._reconnect_sec + 0.5))
         self._camera.close()
 
 

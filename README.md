@@ -1,6 +1,6 @@
 # 聪音摸鱼提醒系统 V2
 
-一个全程本地运行的“视觉检测端 + BepInEx Mod”项目。检测端使用 Ultralytics YOLO 的 COCO 检测/姿态模型识别行为，Mod 通过本地 WebSocket 收到事件后显示角标、播放提示音，并可调用游戏内语音和 Animator。
+一个全程本地运行的“视觉检测端 + BepInEx Mod”项目。检测端固定管理两路摄像头，批量执行 Detect/Pose 推理；Mod 通过本机 WebSocket 接收事件，并在玩手机或趴桌时优先调用聪音的原生点击反应。
 
 ## 一键部署
 
@@ -21,16 +21,16 @@ GAME_ROOT="/d/SteamLibrary/steamapps/common/你的游戏目录" ./deploy.sh
 
 ## V2 已实现
 
-- 玩手机：手机靠近手腕 + 低头姿态 + 时间窗投票，减少桌面手机误报
+- 玩手机：同一路画面内生成强/弱手机证据，双层时间窗共享锁存与冷却
 - 趴桌：人体躯干横向姿态 + 时间窗投票
 - 离席：持续无人判定
 - 久坐：独立阈值提醒，以及默认 50 分钟专注 / 10 分钟休息循环
 - 每类行为防重复触发、全局静音控制、运行时阈值/开关控制
-- 摄像头断线重连、抽帧推理、关键点预览、可选事件前后录像
+- 固定双摄像头独立重连/重启、5 Hz 批量推理、关键点预览、可选事件前后录像
 - WebSocket 心跳（含摄像头健康状态）、多客户端、Mod 自动重连
-- 自动发现全部摄像头，多路画面聚合判定，运行中接入的新摄像头会自动加入
-- Mod 顶部多宫格视频通话画面、状态/提醒、内置双音提示、自定义音频、F8 假事件测试
-- 配置驱动的游戏语音反射调用和 Animator Trigger；失败自动回落到自定义音频
+- Windows 托盘控制预览、单路摄像头重启、日志目录和退出；关闭预览不会停止检测
+- Mod 顶部多宫格视频通话画面、状态/提醒、内置双音提示和自定义音频
+- `phone`/`lying` 使用聪音原生点击反馈；游戏状态不接受时自动回落到现有音频
 
 ## 1. Windows 检测端
 
@@ -56,23 +56,29 @@ cd 路径\lofi_mod
 # 无预览窗口：.\scripts\run_detector.ps1 -NoPreview
 ```
 
-首次启动会由 Ultralytics 下载 `yolov8n.pt` 和 `yolov8n-pose.pt`。按 `Q` 或 `Esc` 退出预览。
+首次启动会由 Ultralytics 下载 `yolo11s.pt` 和 `yolov8n-pose.pt`。Detect 使用 832 输入和 0.20 置信度，Pose 使用 640 输入和 0.35 置信度；CUDA 自动使用 FP16，CPU 使用 FP32。两路画面默认按每路 5 Hz 调度。
 
-`camera.indexes` 默认留空，此时每隔 10 秒扫描并接入 `0..probe_limit-1` 中的所有摄像头；断开的设备会独立重连，不会阻塞其他画面。若只想使用指定设备，可填写：
+`camera.indexes` 默认固定为 0 和 1，启动时错开 1.5 秒。运行中不会周期扫描 0…9；`--list-cameras` 只用于手工发现序号。断开的设备会独立重连，不会阻塞另一画面：
 
 ```yaml
 camera:
-  indexes: [0, 2]
+  indexes: [0, 1]
+  startup_stagger_sec: 1.5
 ```
+
+检测端默认隐藏桌面预览，并常驻系统托盘。托盘可显示/隐藏预览、分别重启 CAMERA 0/1、打开 `detector/logs` 或退出。点击预览标题栏的 X 只隐藏窗口；WebSocket、摄像头采集、推理、录像缓冲和游戏内视频仍继续运行。托盘“显示预览”会在下一帧重新创建窗口；预览中的 Q/Esc 会退出检测端。
 
 常调参数：
 
 | 配置 | 默认 | 作用 |
 |---|---:|---|
-| `behavior.phone_sec` | 10 秒 | 玩手机持续多久提醒 |
+| `behavior.phone_sec` | 10 秒 | 强证据快速窗口 |
+| `behavior.phone_strong_vote_ratio` | 0.70 | 强证据窗口命中比例 |
+| `behavior.phone_weak_sec` | 18 秒 | 弱证据稳健窗口 |
+| `behavior.phone_weak_vote_ratio` | 0.80 | 弱证据窗口命中比例 |
 | `behavior.lying_sec` | 20 秒 | 趴桌持续多久提醒 |
 | `behavior.away_sec` | 300 秒 | 离席多久提醒 |
-| `behavior.vote_ratio` | 0.7 | 时间窗内命中比例 |
+| `model.target_fps` | 5 fps | 每路推理目标频率 |
 | `behavior.cooldown_sec` | 60 秒 | 重复提醒冷却 |
 | `pomodoro.focus_minutes` | 50 分钟 | 专注阶段长度 |
 | `pomodoro.rest_minutes` | 10 分钟 | 休息阶段长度 |
@@ -80,7 +86,7 @@ camera:
 | `video_stream.max_width` | 640 px | 每路推送画面的最大宽度 |
 | `video_stream.jpeg_quality` | 72 | JPEG 清晰度和带宽平衡 |
 
-镜头视角差异较大时，先观察预览顶部的 `phone/head_down/lying` 标志，再调整三个比例参数。录制训练素材是可选项；将 `recording.enabled` 设为 `true` 后，事件前后短片会写入 `detector/clips`。
+强证据要求手机属于主体、靠近有效手腕并且检测到低头；弱证据覆盖手腕或头部关键点不可靠时，手机持续位于主体上半身/脸部附近的情况。证据必须在单路画面内成立，桌面上与主体无关的手机不会跨镜头拼成命中。预览会显示 `person/phone/wrist/head_down/strong/weak/lying`、画面年龄、模型频率，以及强弱窗口的累计秒数、当前/要求投票比例和锁存状态。录制默认关闭；启用后事件前后短片写入 `detector/clips`。
 
 ## 2. 安装 Mod
 
@@ -90,7 +96,7 @@ camera:
 .\scripts\build_and_deploy_mod.ps1 -GameRoot "D:\SteamLibrary\steamapps\common\你的游戏目录"
 ```
 
-启动游戏。顶部会按当前摄像头数量自动排列视频通话画面，状态和提醒显示在视频区域下方；按 `F8` 即使不启动摄像头也能测试角标和提示音。Mod 配置位于：
+启动游戏。顶部会按当前摄像头数量自动排列视频通话画面，状态和提醒显示在视频区域下方。Mod 配置位于：
 
 ```text
 BepInEx/config/com.lofi.congyin-reminder.cfg
@@ -104,24 +110,11 @@ BepInEx/plugins/CongyinReminder/audio/
 
 默认文件名是 `phone.ogg`、`lying.ogg`、`away.ogg`、`sit_too_long.ogg`，也可在配置中指定绝对路径。未提供音频时会使用内置双音提示，并继续显示文字提醒。
 
-`[视频通话]` 中可调整 `Enabled`、`CameraHeight` 和 `Mirror`。按住每个窗口顶部的 `LIVE · CAMERA` 标题栏即可独立拖动，窗口不会移出屏幕；默认按 `F9` 恢复自动排列。多路 YOLO 推理的负载会随摄像头数量增长；性能不足时可提高 `model.infer_every_n_frames`，视频画面仍按独立的 `video_stream.fps` 推送。
+`[视频通话]` 中可调整 `Enabled`、`CameraHeight` 和 `Mirror`。按住每个窗口顶部的 `LIVE · CAMERA` 标题栏即可独立拖动。F8 测试提醒和 F9 布局重置默认不轮询；只有显式设置 `[调试] EnableHotkeys = true` 后才启用。
 
-## 3. 接通聪音原生语音和表情
+## 3. 聪音原生点击反馈
 
-这一部分必须依据你本机版本的 `Assembly-CSharp.dll` 和场景对象来填，项目不会分发游戏资源。
-
-用 ILSpy/dnSpyEx 搜索游戏的语音播放方法后，在 Mod 配置的 `[游戏语音桥]` 填：
-
-- `TypeName`：类型全名或唯一类名
-- `MethodName`：零参数方法，或仅接收一个字符串 cue/id 的方法
-- `PhoneCue` 等：本机语音资源的 cue/id
-
-在 Unity Explorer 中找到聪音对象及其 `Animator` 后，在 `[动画桥]` 填：
-
-- `GameObject`：场景对象名/路径
-- `PhoneTrigger`、`LyingTrigger`、`AwayTrigger`、`SitTooLongTrigger`：现有 Animator Trigger 参数
-
-桥接失败只写警告日志，不会中断角标和自定义音频。版本更新后的适配集中在 [GameApiBridge.cs](./CongyinReminderMod/GameApiBridge.cs)。
+`phone` 和 `lying` 会先显示文字，再尝试调用 `Bulbul.FacilityClickHeroine.ReactionReady(Normal)`，复用游戏点击聪音时的完整反应链。`away` 和 `sit_too_long` 继续显示文字并走现有声音路径。类型、场景实例或方法不可用、游戏状态拒绝反应、或者反射异常时，会自动回退到原有动画/语音/自定义音频/双音提示；不会强行切换游戏状态机。失败日志按相同原因每 30 秒最多记录一次。
 
 ## 4. 协议与控制
 
@@ -137,7 +130,7 @@ BepInEx/plugins/CongyinReminder/audio/
 
 视频帧复用同一 WebSocket 的二进制消息，不另开端口。每帧由 15 字节小端头部（`CGRF`、版本、摄像头序号、毫秒时间戳）和 JPEG 数据组成；默认缩放到 640px、5fps，只在有客户端连接时编码。
 
-可用 `detector/test_ws_control.py phone` 验证 WS 控制链路。游戏内事件注入使用 `F8`，不依赖检测端。
+可用 `detector/test_ws_control.py phone` 验证 WS 控制链路。若需要游戏内 F8 假事件，先临时启用 `[调试] EnableHotkeys`，验收后恢复为 `false`。
 
 ## 5. 测试
 
@@ -146,12 +139,19 @@ BepInEx/plugins/CongyinReminder/audio/
 ```powershell
 $env:PYTHONPATH="detector"
 python -m unittest discover -s detector/tests -v
+dotnet test CongyinReminderMod.Tests/CongyinReminderMod.Tests.csproj -v minimal
 ```
 
-完整验收建议依次做：F8 Mod 假事件 → WS 在线状态 → 摄像头预览标志 → 把阈值临时调到 3 秒做四类行为 → 恢复正式阈值连续运行一小时观察误提醒。
+手工验收：先用托盘显示/关闭/恢复预览并分别重启两路摄像头，确认另一画面和游戏视频不中断；再确认 `phone`/`lying` 走原生反应而 `away`/`sit_too_long` 仍有提示音。胸口/脸前持手机做 10 次独立试验，至少 8 次在 20 秒内触发；正常坐姿连续 20 分钟应为 0 次玩手机误报。最后在双摄像头、预览隐藏、游戏与 Mod 同时运行时测试外接键盘 30 分钟。
+
+若键盘仍需重新插拔，用鼠标和托盘依次记录首次稳定复现的组合：仅 CAMERA 0、仅 CAMERA 1、双路且预览隐藏、双路且预览显示、双路隐藏加游戏/Mod。该矩阵用于区分摄像头驱动、物理接口和软件组合，不应在没有稳定复现前宣称根因。
+
+## 部署回滚
+
+两个部署脚本都会在覆盖前创建 `BepInEx/plugins/CongyinReminder/backups/<时间戳>/`，并在存在时备份已安装 DLL 和 `BepInEx/config/com.lofi.congyin-reminder.cfg`。回滚时退出游戏，把对应时间戳中的 DLL/配置复制回原位置。若新 Detect 模型不兼容，可在 YAML 中把 `model.detect` 临时改回 `yolov8n.pt`；其余拆分参数仍可保留。
 
 ## 已知边界
 
-- 没有实际游戏程序集时，无法预填聪音语音类名、cue 和 Animator 参数；反射桥已完整提供，需按本机游戏版本配置。
+- 原生反应桥依赖当前游戏版本仍存在 `Bulbul.FacilityClickHeroine.ReactionReady(enum)`；签名变化时会安全回退并记录日志。
 - 趴桌是基于 COCO 姿态的启发式识别。固定工位通常够用，侧身、遮挡严重的场景可能需要后续自采数据微调。
 - 本仓库不包含模型权重、游戏音频或游戏程序集。

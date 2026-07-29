@@ -17,4 +17,6 @@ detector/models/
 CongyinReminderMod/bin/
 CongyinReminderMod/obj/
 CongyinReminderMod/lib/
+CongyinReminderMod.Tests/bin/
+CongyinReminderMod.Tests/obj/
 *.user

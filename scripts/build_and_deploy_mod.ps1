@@ -43,8 +43,20 @@ if ($LASTEXITCODE -ne 0) { throw "Mod 编译失败" }
 $destination = Join-Path $bepInEx "plugins/CongyinReminder"
 New-Item -ItemType Directory -Force -Path $destination | Out-Null
 $dll = Join-Path $root "CongyinReminderMod/bin/$Configuration/netstandard2.1/CongyinReminderMod.dll"
+$timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
+$backup = Join-Path $destination "backups/$timestamp"
+New-Item -ItemType Directory -Force -Path $backup | Out-Null
+$installedDll = Join-Path $destination "CongyinReminderMod.dll"
+$generatedConfig = Join-Path $bepInEx "config/com.lofi.congyin-reminder.cfg"
+if (Test-Path $installedDll) {
+    Copy-Item $installedDll (Join-Path $backup "CongyinReminderMod.dll") -Force
+}
+if (Test-Path $generatedConfig) {
+    Copy-Item $generatedConfig (Join-Path $backup "com.lofi.congyin-reminder.cfg") -Force
+}
 Copy-Item $dll $destination -Force
 $audioSource = Join-Path $root "CongyinReminderMod/audio"
 Copy-Item $audioSource $destination -Recurse -Force
 Write-Host "已部署到 $destination"
-Write-Host "启动游戏后按 F8 测试；配置会生成在 BepInEx/config/com.lofi.congyin-reminder.cfg"
+Write-Host "部署前备份：$backup"
+Write-Host "配置会生成在 BepInEx/config/com.lofi.congyin-reminder.cfg；F8/F9 调试热键默认关闭"

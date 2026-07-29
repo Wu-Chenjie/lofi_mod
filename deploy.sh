@@ -227,6 +227,16 @@ fi
 printf '\n[4/4] 部署 Mod\n'
 DESTINATION="$BEPINEX_DIR/plugins/CongyinReminder"
 mkdir -p "$DESTINATION/audio"
+timestamp="$(date +%Y%m%d-%H%M%S)"
+BACKUP_DIR="$DESTINATION/backups/$timestamp"
+CONFIG_FILE="$BEPINEX_DIR/config/com.lofi.congyin-reminder.cfg"
+mkdir -p "$BACKUP_DIR"
+if [[ -f "$DESTINATION/CongyinReminderMod.dll" ]]; then
+    cp -f "$DESTINATION/CongyinReminderMod.dll" "$BACKUP_DIR/CongyinReminderMod.dll"
+fi
+if [[ -f "$CONFIG_FILE" ]]; then
+    cp -f "$CONFIG_FILE" "$BACKUP_DIR/com.lofi.congyin-reminder.cfg"
+fi
 cp -f "$MOD_DLL" "$DESTINATION/CongyinReminderMod.dll"
 cp -R "$ROOT_DIR/CongyinReminderMod/audio/." "$DESTINATION/audio/"
 
@@ -235,10 +245,11 @@ cat <<EOF
 部署完成。
 
 Mod：$DESTINATION/CongyinReminderMod.dll
+部署前备份：$BACKUP_DIR
 检测端：$VENV_PYTHON $DETECTOR_DIR/main.py
 
 启动检测端：
   "$VENV_PYTHON" "$DETECTOR_DIR/main.py" --config "$DETECTOR_DIR/config.yaml"
 
-随后启动游戏。F8 测试提醒，F9 重置视频窗口位置。
+随后启动游戏。F8/F9 调试热键默认关闭，可在 Mod 配置的 [调试] EnableHotkeys 中启用。
 EOF

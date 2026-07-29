@@ -1,8 +1,7 @@
 camera:
   index: 0
-  indexes: []               # 留空自动接入所有摄像头；填写后仅使用指定序号
-  probe_limit: 10
-  probe_interval_sec: 10
+  indexes: [0, 1]
+  startup_stagger_sec: 1.5
   width: 1280
   height: 720
   fps: 30
@@ -11,20 +10,25 @@ camera:
   calibration_file: ""
 
 model:
-  detect: yolov8n.pt
+  detect: yolo11s.pt
   pose: yolov8n-pose.pt
   device: auto
-  image_size: 640
-  confidence: 0.35
-  infer_every_n_frames: 3
+  detect_image_size: 832
+  pose_image_size: 640
+  detect_confidence: 0.20
+  pose_confidence: 0.35
+  target_fps: 5
 
 behavior:
   enabled: [phone, lying, away, sit_too_long]
   phone_sec: 10
+  phone_weak_sec: 18
+  phone_strong_vote_ratio: 0.70
+  phone_weak_vote_ratio: 0.80
   lying_sec: 20
   away_sec: 300
   sit_too_long_sec: 3000
-  vote_ratio: 0.7
+  vote_ratio: 0.70
   cooldown_sec: 60
   phone_wrist_distance_ratio: 0.20
   head_down_ratio: 0.25
@@ -55,5 +59,5 @@ recording:
   fps: 10
 
 ui:
-  preview: true
+  preview: false
   draw_keypoints: true

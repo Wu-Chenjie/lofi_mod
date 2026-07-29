@@ -35,7 +35,9 @@ namespace CongyinReminderMod
                 frame => _latestFrames[frame.CameraIndex] = frame,
                 connected => _connected = connected);
             _client.Start();
-            Logger.LogInfo("聪音摸鱼提醒 Mod V2 已启动；F8 测试提醒，F9 重置视频窗口");
+            Logger.LogInfo(
+                "聪音摸鱼提醒 Mod V2 已启动；调试热键" +
+                (_settings.EnableDebugHotkeys.Value ? "已启用（F8/F9）" : "已关闭"));
         }
 
         private void Update()
@@ -60,7 +62,7 @@ namespace CongyinReminderMod
                 if (_latestFrames.TryRemove(pending.Key, out var frame))
                     _videoCall?.UpdateFrame(frame);
             }
-            if (Input.GetKeyDown(_settings.TestKey.Value))
+            if (_settings.EnableDebugHotkeys.Value && Input.GetKeyDown(_settings.TestKey.Value))
             {
                 _player.Handle(new ServerMessage
                 {
@@ -71,7 +73,7 @@ namespace CongyinReminderMod
                     DurationSec = 10f
                 });
             }
-            if (Input.GetKeyDown(_settings.ResetVideoLayoutKey.Value))
+            if (_settings.EnableDebugHotkeys.Value && Input.GetKeyDown(_settings.ResetVideoLayoutKey.Value))
                 _videoCall?.ResetLayout();
         }
 

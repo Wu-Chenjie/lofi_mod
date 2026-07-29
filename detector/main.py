@@ -3,16 +3,25 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
+import platform
+import subprocess
 import time
 from contextlib import suppress
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
 
-from congyin_detector.behavior import BehaviorEngine, merge_observations
-from congyin_detector.capture import CameraWorker, probe_cameras
+from congyin_detector.behavior import (
+    BehaviorEngine,
+    PhoneRuleProgress,
+    merge_observations,
+)
+from congyin_detector.camera_manager import CameraManager, CameraStatus
+from congyin_detector.capture import probe_cameras
 from congyin_detector.config import AppConfig, load_config
 from congyin_detector.inference import (
     InferenceResult,
@@ -20,8 +29,11 @@ from congyin_detector.inference import (
     draw_debug,
 )
 from congyin_detector.notifier import NotificationServer
+from congyin_detector.preview import PreviewController
 from congyin_detector.protocol import state_message
 from congyin_detector.recorder import EventRecorder
+from congyin_detector.scheduler import InferenceScheduler
+from congyin_detector.tray import TrayAction, TrayController
 from congyin_detector.video_stream import encode_camera_frame
 
 
@@ -34,6 +46,9 @@ def build_engine(config: AppConfig) -> BehaviorEngine:
     return BehaviorEngine(
         enabled=behavior.enabled,
         phone_sec=behavior.phone_sec,
+        phone_strong_vote_ratio=behavior.phone_strong_vote_ratio,
+        phone_weak_sec=behavior.phone_weak_sec,
+        phone_weak_vote_ratio=behavior.phone_weak_vote_ratio,
         lying_sec=behavior.lying_sec,
         away_sec=behavior.away_sec,
         sit_too_long_sec=behavior.sit_too_long_sec,
@@ -47,15 +62,33 @@ def build_engine(config: AppConfig) -> BehaviorEngine:
 
 
 def draw_preview_mosaic(
-    results: dict[int, InferenceResult], state: str
+    results: dict[int, InferenceResult],
+    state: str,
+    statuses: dict[int, CameraStatus] | None = None,
+    model_fps: float = 0.0,
+    phone_progress: PhoneRuleProgress | None = None,
 ) -> np.ndarray | None:
     panels = []
     for camera_index, result in sorted(results.items()):
-        panel = draw_debug(result, state)
+        status = (statuses or {}).get(camera_index)
+        age = status.frame_age_sec if status is not None else 0.0
+        metrics = f"age={age:.1f}s model={model_fps:.1f}fps"
+        if phone_progress is not None:
+            strong = phone_progress.strong
+            weak = phone_progress.weak
+            metrics += (
+                f" S={strong.elapsed_sec:.1f}/{strong.duration_sec:.1f}s"
+                f" {strong.vote_ratio:.0%}/{strong.required_vote_ratio:.0%}"
+                f" W={weak.elapsed_sec:.1f}/{weak.duration_sec:.1f}s"
+                f" {weak.vote_ratio:.0%}/{weak.required_vote_ratio:.0%}"
+            )
+            if phone_progress.latched:
+                metrics += " LATCH"
+        panel = draw_debug(result, state, metrics)
         cv2.putText(
             panel,
             f"CAMERA {camera_index}",
-            (16, 68),
+            (16, 110),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.7,
             (80, 255, 255),
@@ -83,37 +116,38 @@ def draw_preview_mosaic(
     return mosaic
 
 
-async def run(config: AppConfig, force_no_preview: bool = False) -> None:
+async def run(
+    config: AppConfig,
+    force_no_preview: bool = False,
+    log_dir: Path | None = None,
+) -> None:
     engine = build_engine(config)
     inference = VisionInference(config.model, config.behavior)
     started = time.monotonic()
-    workers: dict[int, CameraWorker] = {}
+    manager = CameraManager(config.camera)
+    scheduler = InferenceScheduler(config.model.target_fps)
     recorders: dict[int, EventRecorder] = {}
     last_sequences: dict[int, int] = {}
     latest_frames: dict[int, np.ndarray] = {}
     last_results: dict[int, InferenceResult] = {}
     last_streamed: dict[int, float] = {}
-    last_probe_at = float("-inf")
-    inference_cycle = 0
     detector_available = False
-    inference_task: asyncio.Task[tuple[float, dict[int, InferenceResult]]] | None = None
-    camera_ttl = max(5.0, config.camera.reconnect_sec * 2)
+    inference_task: asyncio.Task[
+        tuple[float, dict[int, InferenceResult], dict[int, int]]
+    ] | None = None
+    restart_tasks: dict[int, asyncio.Task[None]] = {}
+    camera_generations = {index: 0 for index in config.camera.indexes}
+    previous_active_indexes: set[int] = set()
+    last_tray_status_at = float("-inf")
+    last_valid_result_at = float("-inf")
+    last_completed_at = float("-inf")
+    model_fps = 0.0
+    stop_requested = False
+    resolved_log_dir = (log_dir or Path(__file__).with_name("logs")).resolve()
+    tray = TrayController(config.camera.indexes)
+    preview = PreviewController(config.ui.preview and not force_no_preview)
 
-    def active_camera_indexes() -> list[int]:
-        now = time.monotonic()
-        active = []
-        for camera_index, worker in workers.items():
-            _sequence, frame, captured_at, _error = worker.snapshot()
-            if frame is not None and now - captured_at <= camera_ttl:
-                active.append(camera_index)
-        return sorted(active)
-
-    def add_camera(camera_index: int) -> None:
-        if camera_index in workers:
-            return
-        camera_config = config.camera.model_copy(update={"index": camera_index})
-        worker = CameraWorker(camera_config)
-        workers[camera_index] = worker
+    for camera_index in config.camera.indexes:
         last_sequences[camera_index] = 0
         if config.recording.enabled:
             save_dir = Path(config.recording.save_dir) / f"camera-{camera_index}"
@@ -121,21 +155,14 @@ async def run(config: AppConfig, force_no_preview: bool = False) -> None:
                 update={"save_dir": str(save_dir)}
             )
             recorders[camera_index] = EventRecorder(recorder_config)
-        worker.start()
-        log.info("已接入摄像头 #%s", camera_index)
 
     async def infer_all(
-        frames: dict[int, np.ndarray], timestamp: float
-    ) -> tuple[float, dict[int, InferenceResult]]:
-        results: dict[int, InferenceResult] = {}
-        for camera_index, frame in sorted(frames.items()):
-            results[camera_index] = await asyncio.to_thread(
-                inference.infer, frame, timestamp
-            )
-        return timestamp, results
-
-    for configured_index in config.camera.indexes:
-        add_camera(configured_index)
+        frames: dict[int, np.ndarray],
+        timestamp: float,
+        generations: dict[int, int],
+    ) -> tuple[float, dict[int, InferenceResult], dict[int, int]]:
+        results = await asyncio.to_thread(inference.infer_batch, frames, timestamp)
+        return timestamp, results, generations
 
     def handle_control(message: dict[str, Any]) -> dict[str, Any] | None:
         message_type = message.get("type")
@@ -162,7 +189,7 @@ async def run(config: AppConfig, force_no_preview: bool = False) -> None:
         return {"type": "error", "message": f"未知控制消息: {message_type!r}"}
 
     def server_status() -> dict[str, Any]:
-        camera_indexes = active_camera_indexes()
+        camera_indexes = manager.active_indexes()
         return {
             "camera_ready": bool(camera_indexes),
             "camera_indexes": camera_indexes,
@@ -176,27 +203,68 @@ async def run(config: AppConfig, force_no_preview: bool = False) -> None:
         handle_control,
         server_status,
     )
-    preview = config.ui.preview and not force_no_preview
     try:
+        await manager.start_all()
+        log.info("固定摄像头已启动: %s", config.camera.indexes)
+        tray.start()
         async with server:
             await server.broadcast(state_message("focus", 0))
-            while True:
+            while not stop_requested and not preview.exit_requested:
                 now = time.monotonic()
-                if (
-                    not config.camera.indexes
-                    and now - last_probe_at >= config.camera.probe_interval_sec
-                ):
-                    discovered = await asyncio.to_thread(
-                        probe_cameras, config.camera.probe_limit, set(workers)
-                    )
-                    for camera_index in discovered:
-                        add_camera(camera_index)
-                    last_probe_at = time.monotonic()
+
+                for camera_index, restart_task in list(restart_tasks.items()):
+                    if not restart_task.done():
+                        continue
+                    try:
+                        await restart_task
+                    except Exception:
+                        log.exception("重启摄像头 #%s 失败", camera_index)
+                    else:
+                        log.info("已重启摄像头 #%s", camera_index)
+                    restart_tasks.pop(camera_index, None)
+
+                for command in tray.commands.drain():
+                    if command.action is TrayAction.SHOW_PREVIEW:
+                        preview.show()
+                    elif command.action is TrayAction.HIDE_PREVIEW:
+                        preview.hide()
+                    elif (
+                        command.action is TrayAction.RESTART_CAMERA
+                        and command.camera_index is not None
+                    ):
+                        camera_index = command.camera_index
+                        if camera_index in restart_tasks:
+                            log.info("摄像头 #%s 已在重启中", camera_index)
+                            continue
+                        camera_generations[camera_index] = (
+                            camera_generations.get(camera_index, 0) + 1
+                        )
+                        last_sequences.pop(camera_index, None)
+                        latest_frames.pop(camera_index, None)
+                        last_results.pop(camera_index, None)
+                        restart_tasks[camera_index] = manager.restart_in_background(
+                            camera_index
+                        )
+                    elif command.action is TrayAction.OPEN_LOGS:
+                        try:
+                            if hasattr(os, "startfile"):
+                                os.startfile(resolved_log_dir)  # type: ignore[attr-defined]
+                            else:
+                                opener = "open" if platform.system() == "Darwin" else "xdg-open"
+                                subprocess.Popen([opener, str(resolved_log_dir)])
+                        except Exception:
+                            log.exception("无法打开日志目录: %s", resolved_log_dir)
+                    elif command.action is TrayAction.EXIT:
+                        stop_requested = True
 
                 new_frames: dict[int, np.ndarray] = {}
-                for camera_index, worker in workers.items():
-                    sequence, frame, captured_at, _error = worker.snapshot()
-                    if frame is None or sequence <= last_sequences[camera_index]:
+                snapshots = manager.snapshots()
+                statuses = manager.statuses()
+                if now - last_tray_status_at >= 1.0:
+                    tray.update_statuses(statuses)
+                    last_tray_status_at = now
+                for camera_index, (sequence, frame, captured_at, _error) in snapshots.items():
+                    if frame is None or sequence <= last_sequences.get(camera_index, 0):
                         continue
                     last_sequences[camera_index] = sequence
                     latest_frames[camera_index] = frame
@@ -205,7 +273,16 @@ async def run(config: AppConfig, force_no_preview: bool = False) -> None:
                     if recorder:
                         recorder.push(frame, captured_at)
 
-                active_indexes = active_camera_indexes()
+                active_indexes = manager.active_indexes()
+                active_set = set(active_indexes)
+                lost_indexes = previous_active_indexes - active_set
+                if lost_indexes:
+                    engine.reset_phone_evidence()
+                    log.warning(
+                        "摄像头画面中断，已清空手机证据窗口: %s",
+                        sorted(lost_indexes),
+                    )
+                previous_active_indexes = active_set
                 if active_indexes and not detector_available:
                     detector_available = True
                     log.info("摄像头画面已就绪: %s", active_indexes)
@@ -238,44 +315,62 @@ async def run(config: AppConfig, force_no_preview: bool = False) -> None:
 
                 if inference_task is not None and inference_task.done():
                     try:
-                        inference_now, completed_results = await inference_task
+                        (
+                            inference_now,
+                            completed_results,
+                            batch_generations,
+                        ) = await inference_task
                     except Exception:
                         log.exception("多摄像头推理失败")
+                        if now - last_valid_result_at > max(
+                            5.0, 2 / config.model.target_fps
+                        ):
+                            engine.mark_unavailable()
                     else:
-                        last_results.update(completed_results)
-                        observations = [
-                            result.observation for result in completed_results.values()
-                        ]
-                        output = engine.update(
-                            merge_observations(observations, inference_now)
-                        )
-                        for event in output.events:
-                            await server.broadcast(event.to_dict())
-                            log.warning(
-                                "触发提醒: %s (%.1fs, conf=%.2f)",
-                                event.behavior,
-                                event.duration_sec,
-                                event.confidence,
+                        completed_results = {
+                            camera_index: result
+                            for camera_index, result in completed_results.items()
+                            if batch_generations.get(camera_index)
+                            == camera_generations.get(camera_index)
+                        }
+                        if completed_results:
+                            completion_now = time.monotonic()
+                            if last_completed_at != float("-inf"):
+                                elapsed = completion_now - last_completed_at
+                                model_fps = 1 / elapsed if elapsed > 0 else 0.0
+                            last_completed_at = completion_now
+                            last_valid_result_at = completion_now
+                            last_results.update(completed_results)
+                            observations = [
+                                result.observation
+                                for result in completed_results.values()
+                            ]
+                            output = engine.update(
+                                merge_observations(observations, inference_now)
                             )
-                            event_now = time.monotonic()
-                            for camera_index in completed_results:
-                                recorder = recorders.get(camera_index)
-                                if recorder:
-                                    recorder.trigger(event.behavior, event_now)
-                        if output.state_changed:
-                            await server.broadcast(
-                                state_message(output.state, output.state_since_sec)
-                            )
+                            for event in output.events:
+                                await server.broadcast(event.to_dict())
+                                log.warning(
+                                    "触发提醒: %s (%.1fs, conf=%.2f)",
+                                    event.behavior,
+                                    event.duration_sec,
+                                    event.confidence,
+                                )
+                                event_now = time.monotonic()
+                                for camera_index in completed_results:
+                                    recorder = recorders.get(camera_index)
+                                    if recorder:
+                                        recorder.trigger(event.behavior, event_now)
+                            if output.state_changed:
+                                await server.broadcast(
+                                    state_message(output.state, output.state_since_sec)
+                                )
                     inference_task = None
 
-                if new_frames and active_indexes:
-                    inference_cycle += 1
                 if (
-                    new_frames
-                    and active_indexes
+                    active_indexes
                     and inference_task is None
-                    and inference_cycle > 0
-                    and inference_cycle % config.model.infer_every_n_frames == 0
+                    and scheduler.ready(now)
                 ):
                     inference_now = time.monotonic()
                     inference_frames = {
@@ -284,11 +379,20 @@ async def run(config: AppConfig, force_no_preview: bool = False) -> None:
                         if camera_index in latest_frames
                     }
                     if inference_frames:
+                        scheduler.mark_started(now)
+                        batch_generations = {
+                            camera_index: camera_generations[camera_index]
+                            for camera_index in inference_frames
+                        }
                         inference_task = asyncio.create_task(
-                            infer_all(inference_frames, inference_now)
+                            infer_all(
+                                inference_frames,
+                                inference_now,
+                                batch_generations,
+                            )
                         )
 
-                if preview and last_results:
+                if preview.visible and last_results:
                     shown = draw_preview_mosaic(
                         {
                             index: result
@@ -296,21 +400,49 @@ async def run(config: AppConfig, force_no_preview: bool = False) -> None:
                             if index in active_indexes
                         },
                         engine.state,
+                        statuses,
+                        model_fps,
+                        engine.phone_progress,
                     )
                     if shown is not None:
-                        cv2.imshow("Congyin Reminder V2 - Q to quit", shown)
-                    if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
-                        break
+                        preview.render(shown)
                 await asyncio.sleep(0.01 if new_frames else 0.05)
     finally:
         if inference_task is not None:
             inference_task.cancel()
             with suppress(asyncio.CancelledError, Exception):
                 await inference_task
-        for worker in workers.values():
-            worker.stop()
-        cv2.destroyAllWindows()
+        pending_restarts = list(restart_tasks.values())
+        for restart_task in pending_restarts:
+            restart_task.cancel()
+        if pending_restarts:
+            await asyncio.gather(*pending_restarts, return_exceptions=True)
+        manager.close()
+        preview.close()
+        tray.stop()
         log.info("检测端已停止（运行 %.1f 秒）", time.monotonic() - started)
+
+
+def configure_logging(log_dir: Path) -> None:
+    log_dir.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        datefmt="%H:%M:%S",
+    )
+    handler = RotatingFileHandler(
+        log_dir / "detector.log",
+        maxBytes=2 * 1024 * 1024,
+        backupCount=3,
+        encoding="utf-8",
+    )
+    handler.setFormatter(
+        logging.Formatter(
+            "%(asctime)s %(levelname)s %(name)s: %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S",
+        )
+    )
+    logging.getLogger().addHandler(handler)
 
 
 def parse_args() -> argparse.Namespace:
@@ -324,16 +456,14 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        datefmt="%H:%M:%S",
-    )
     args = parse_args()
+    config_path = Path(args.config).expanduser().resolve()
+    log_dir = config_path.parent / "logs"
+    configure_logging(log_dir)
     if args.list_cameras:
         print("可用摄像头:", probe_cameras())
         return
-    asyncio.run(run(load_config(args.config), args.no_preview))
+    asyncio.run(run(load_config(config_path), args.no_preview, log_dir))
 
 
 if __name__ == "__main__":
