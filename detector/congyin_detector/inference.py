@@ -34,6 +34,52 @@ class Box:
         return hypot(self.x2 - self.x1, self.y2 - self.y1)
 
 
+@dataclass(frozen=True, slots=True)
+class PhoneOverlapEvidence:
+    hit: bool
+    ratio: float
+    confidence: float
+
+
+def phone_body_overlap(
+    phones: list[Box],
+    person: Box,
+    area_ratio_threshold: float,
+    upper_body_ratio: float,
+) -> PhoneOverlapEvidence:
+    max_ratio = 0.0
+    selected_ratio = 0.0
+    selected_confidence = 0.0
+    hit = False
+    upper_body_bottom = person.y1 + (person.y2 - person.y1) * upper_body_ratio
+
+    for phone in phones:
+        phone_width = phone.x2 - phone.x1
+        phone_height = phone.y2 - phone.y1
+        if phone_width <= 0 or phone_height <= 0:
+            continue
+        phone_area = phone_width * phone_height
+        overlap_width = max(0.0, min(person.x2, phone.x2) - max(person.x1, phone.x1))
+        overlap_height = max(0.0, min(person.y2, phone.y2) - max(person.y1, phone.y1))
+        ratio = overlap_width * overlap_height / phone_area
+        max_ratio = max(max_ratio, ratio)
+
+        center_x, center_y = phone.center
+        valid = (
+            person.x1 <= center_x <= person.x2
+            and center_y <= upper_body_bottom
+            and ratio >= area_ratio_threshold
+        )
+        if valid and ratio > selected_ratio:
+            hit = True
+            selected_ratio = ratio
+            selected_confidence = phone.confidence
+
+    if not hit:
+        return PhoneOverlapEvidence(False, max_ratio, 0.0)
+    return PhoneOverlapEvidence(True, max_ratio, selected_confidence)
+
+
 @dataclass(slots=True)
 class InferenceResult:
     observation: Observation
@@ -41,6 +87,7 @@ class InferenceResult:
     person_box: Box | None
     phone_boxes: list[Box]
     keypoints: np.ndarray | None
+    phone_overlap_ratio: float
 
 
 class VisionInference:
@@ -126,6 +173,16 @@ class VisionInference:
         head_down = False
         lying_pose = False
         confidence = person_box.confidence if person_box else 0.0
+        overlap = PhoneOverlapEvidence(False, 0.0, 0.0)
+        if person_box is not None:
+            overlap = phone_body_overlap(
+                phone_boxes,
+                person_box,
+                self.behavior.phone_overlap_area_ratio,
+                self.behavior.phone_overlap_upper_body_ratio,
+            )
+            if overlap.hit:
+                confidence = min(confidence, overlap.confidence)
         if person_box is not None and keypoints is not None:
             phone_strong, phone_weak, phone_near_hand, phone_conf = self._classify_phone(
                 phone_boxes, person_box, keypoints
@@ -138,6 +195,7 @@ class VisionInference:
         observation = Observation(
             timestamp=timestamp,
             person_present=person_box is not None,
+            phone_body_overlap=overlap.hit,
             phone_near_hand=phone_near_hand,
             head_down=head_down,
             phone_strong=phone_strong,
@@ -151,6 +209,7 @@ class VisionInference:
             person_box=person_box,
             phone_boxes=phone_boxes,
             keypoints=keypoints,
+            phone_overlap_ratio=overlap.ratio,
         )
 
     @staticmethod

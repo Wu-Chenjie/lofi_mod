@@ -11,6 +11,7 @@ from .protocol import EventMessage
 class Observation:
     timestamp: float
     person_present: bool
+    phone_body_overlap: bool = False
     phone_near_hand: bool = False
     head_down: bool = False
     phone_strong: bool = False

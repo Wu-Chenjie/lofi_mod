@@ -1,10 +1,12 @@
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
+import torch
 
 from congyin_detector.config import BehaviorConfig, ModelConfig
-from congyin_detector.inference import Box, VisionInference
+from congyin_detector.inference import Box, VisionInference, phone_body_overlap
 
 
 def person_box() -> Box:
@@ -33,6 +35,14 @@ def keypoints(
     return points
 
 
+def raw_box(class_id: int, coords: list[float], confidence: float) -> SimpleNamespace:
+    return SimpleNamespace(
+        cls=torch.tensor(class_id),
+        xyxy=torch.tensor([coords], dtype=torch.float32),
+        conf=torch.tensor(confidence),
+    )
+
+
 class VisionInferenceTests(unittest.TestCase):
     def setUp(self) -> None:
         self.vision = VisionInference.__new__(VisionInference)
@@ -58,6 +68,76 @@ class VisionInferenceTests(unittest.TestCase):
             [Box(700, 500, 760, 580, 0.95)], person_box(), points
         )
         self.assertEqual((False, False, False, 0.0), evidence)
+
+    def test_phone_body_overlap_detects_upper_body_phone(self) -> None:
+        evidence = phone_body_overlap(
+            [Box(65, 200, 165, 300, 0.82)], person_box(), 0.35, 0.80
+        )
+        self.assertTrue(evidence.hit)
+        self.assertAlmostEqual(0.65, evidence.ratio)
+        self.assertAlmostEqual(0.82, evidence.confidence)
+
+    def test_phone_body_overlap_rejects_large_partial_overlap(self) -> None:
+        evidence = phone_body_overlap(
+            [Box(-300, -100, 600, 600, 0.91)], person_box(), 0.35, 0.80
+        )
+        self.assertFalse(evidence.hit)
+        self.assertAlmostEqual(200000 / 630000, evidence.ratio)
+        self.assertEqual(0.0, evidence.confidence)
+
+    def test_phone_body_overlap_records_bottom_phone_diagnostic_ratio(self) -> None:
+        evidence = phone_body_overlap(
+            [Box(220, 600, 320, 680, 0.88)], person_box(), 0.35, 0.80
+        )
+        self.assertFalse(evidence.hit)
+        self.assertEqual(1.0, evidence.ratio)
+        self.assertEqual(0.0, evidence.confidence)
+
+    def test_phone_body_overlap_uses_highest_valid_phone(self) -> None:
+        evidence = phone_body_overlap(
+            [Box(65, 200, 165, 300, 0.61), Box(120, 250, 220, 350, 0.93)],
+            person_box(),
+            0.35,
+            0.80,
+        )
+        self.assertTrue(evidence.hit)
+        self.assertEqual(1.0, evidence.ratio)
+        self.assertAlmostEqual(0.93, evidence.confidence)
+
+    def test_phone_body_overlap_keeps_a_valid_zero_confidence_hit(self) -> None:
+        evidence = phone_body_overlap(
+            [Box(120, 250, 220, 350, 0.0)], person_box(), 0.35, 0.80
+        )
+        self.assertTrue(evidence.hit)
+        self.assertEqual(1.0, evidence.ratio)
+        self.assertEqual(0.0, evidence.confidence)
+
+    def test_phone_body_overlap_ignores_zero_area_phone(self) -> None:
+        evidence = phone_body_overlap(
+            [Box(220, 250, 220, 350, 0.82)], person_box(), 0.35, 0.80
+        )
+        self.assertFalse(evidence.hit)
+        self.assertEqual(0.0, evidence.ratio)
+        self.assertEqual(0.0, evidence.confidence)
+
+    def test_detect_only_result_uses_phone_body_overlap(self) -> None:
+        detect_result = SimpleNamespace(
+            boxes=[
+                raw_box(0, [100, 100, 500, 700], 0.90),
+                raw_box(67, [220, 250, 320, 350], 0.82),
+            ]
+        )
+        pose_result = SimpleNamespace(boxes=None, keypoints=None)
+
+        result = self.vision._build_result(
+            np.zeros((32, 32, 3), dtype=np.uint8), 10.0, detect_result, pose_result
+        )
+
+        self.assertTrue(result.observation.phone_body_overlap)
+        self.assertEqual(1.0, result.phone_overlap_ratio)
+        self.assertFalse(result.observation.phone_strong)
+        self.assertFalse(result.observation.phone_weak)
+        self.assertAlmostEqual(0.82, result.observation.confidence)
 
     def test_two_frames_use_one_detect_and_one_pose_predict_call(self) -> None:
         self.vision.config = ModelConfig(device="cpu")
