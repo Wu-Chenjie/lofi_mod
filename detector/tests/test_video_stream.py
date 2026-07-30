@@ -13,6 +13,43 @@ from congyin_detector.video_stream import (
 
 
 class LatestFrameRateLimiterTests(unittest.TestCase):
+    def test_fixed_polling_preserves_twenty_four_fps_without_drift(self) -> None:
+        duration_sec = 10
+        expected_claims = duration_sec * 24 + 1
+
+        for polling_fps in (30, 60, 100):
+            with self.subTest(polling_fps=polling_fps):
+                limiter = LatestFrameRateLimiter(24)
+                claims = sum(
+                    limiter.claim(0, tick / polling_fps)
+                    for tick in range(duration_sec * polling_fps + 1)
+                )
+
+                self.assertLessEqual(abs(claims - expected_claims), 1)
+
+    def test_rejects_non_positive_or_non_finite_target_fps(self) -> None:
+        for target_fps in (0, -1, float("nan"), float("inf"), float("-inf")):
+            with self.subTest(target_fps=target_fps):
+                with self.assertRaises(ValueError):
+                    LatestFrameRateLimiter(target_fps)
+
+    def test_rejects_non_finite_time_without_poisoning_camera_state(self) -> None:
+        for invalid_now in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(now=invalid_now):
+                limiter = LatestFrameRateLimiter(24)
+                self.assertTrue(limiter.claim(0, 10.0))
+
+                with self.assertRaises(ValueError):
+                    limiter.claim(0, invalid_now)
+
+                self.assertTrue(limiter.claim(0, 10.0 + 1 / 24))
+
+    def test_documents_single_event_loop_confinement(self) -> None:
+        documentation = LatestFrameRateLimiter.__doc__ or ""
+
+        self.assertIn("single event loop", documentation)
+        self.assertIn("not thread-safe", documentation)
+
     def test_first_frame_is_ready_immediately(self) -> None:
         limiter = LatestFrameRateLimiter(24)
 
@@ -45,6 +82,7 @@ class LatestFrameRateLimiterTests(unittest.TestCase):
 
         self.assertTrue(limiter.claim(0, 1.0))
         self.assertTrue(limiter.claim(0, 2.0))
+        self.assertFalse(limiter.claim(0, 2.0))
         self.assertFalse(limiter.claim(0, 2.01))
         self.assertTrue(limiter.claim(0, 2.0 + 1 / 24))
 
@@ -60,6 +98,15 @@ class LatestFrameRateLimiterTests(unittest.TestCase):
 
 
 class LatestFrameBufferTests(unittest.TestCase):
+    def test_documents_zero_copy_frame_ownership(self) -> None:
+        documentation = LatestFrameBuffer.__doc__ or ""
+
+        self.assertIn("single event loop", documentation)
+        self.assertIn("not thread-safe", documentation)
+        self.assertIn("np.ndarray", documentation)
+        self.assertIn("zero-copy", documentation)
+        self.assertIn("must not mutate or reuse", documentation)
+
     def test_latest_frame_buffer_overwrites_instead_of_queueing_history(self) -> None:
         limiter = LatestFrameRateLimiter(24)
         buffer = LatestFrameBuffer()
