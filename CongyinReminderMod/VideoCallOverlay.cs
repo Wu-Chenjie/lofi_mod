@@ -13,6 +13,7 @@ namespace CongyinReminderMod
         private const float ChromeHeight = HeaderHeight + BottomInset;
         private const float MinContentHeight = 100f;
         private const float ResizeHandleSize = 18f;
+        private const double DecodeWarningIntervalSeconds = 30.0;
         private readonly ManualLogSource _log;
         private readonly ModSettings _settings;
         private readonly Dictionary<int, Texture2D> _textures = new Dictionary<int, Texture2D>();
@@ -20,6 +21,9 @@ namespace CongyinReminderMod
         private readonly CameraWindowLayoutState _layout = new CameraWindowLayoutState();
         private readonly Dictionary<int, FrameRateTracker> _frameRates =
             new Dictionary<int, FrameRateTracker>();
+        private readonly Dictionary<int, double> _lastDecodeWarningAt =
+            new Dictionary<int, double>();
+        private bool _hasAuthoritativeTopology;
         private int _resizingCamera = -1;
         private int _resizeControlId = -1;
         private Vector2 _resizeStartMouse;
@@ -29,26 +33,34 @@ namespace CongyinReminderMod
         {
             _log = log;
             _settings = settings;
+            Application.focusChanged += OnApplicationFocusChanged;
         }
 
         public void SetActiveCameras(int[] cameraIndexes)
         {
+            var knownCameraIndexes = new HashSet<int>(_textures.Keys);
+            knownCameraIndexes.UnionWith(_lastDecodeWarningAt.Keys);
             _activeCameras.Clear();
             foreach (var cameraIndex in cameraIndexes)
                 _activeCameras.Add(cameraIndex);
+            _hasAuthoritativeTopology = true;
 
             var stale = new List<int>();
-            foreach (var cameraIndex in _textures.Keys)
+            foreach (var cameraIndex in knownCameraIndexes)
             {
                 if (!_activeCameras.Contains(cameraIndex))
                     stale.Add(cameraIndex);
             }
             foreach (var cameraIndex in stale)
             {
-                UnityEngine.Object.Destroy(_textures[cameraIndex]);
-                _textures.Remove(cameraIndex);
+                if (_textures.TryGetValue(cameraIndex, out var texture))
+                {
+                    UnityEngine.Object.Destroy(texture);
+                    _textures.Remove(cameraIndex);
+                }
                 _layout.Remove(cameraIndex);
                 _frameRates.Remove(cameraIndex);
+                _lastDecodeWarningAt.Remove(cameraIndex);
                 if (_resizingCamera == cameraIndex)
                     CancelResize();
             }
@@ -56,18 +68,34 @@ namespace CongyinReminderMod
 
         public void UpdateFrame(CameraFrame frame)
         {
-            _activeCameras.Add(frame.CameraIndex);
-            if (!_textures.TryGetValue(frame.CameraIndex, out var texture))
+            if (_hasAuthoritativeTopology
+                && !_activeCameras.Contains(frame.CameraIndex))
             {
-                texture = new Texture2D(2, 2, TextureFormat.RGB24, false);
-                texture.name = "CongyinCamera" + frame.CameraIndex;
-                _textures[frame.CameraIndex] = texture;
+                return;
             }
+
+            _activeCameras.Add(frame.CameraIndex);
+            Texture2D? candidate = null;
             try
             {
+                if (!_textures.TryGetValue(frame.CameraIndex, out var texture))
+                {
+                    candidate = new Texture2D(
+                        2,
+                        2,
+                        TextureFormat.RGB24,
+                        false);
+                    candidate.name = "CongyinCamera" + frame.CameraIndex;
+                    texture = candidate;
+                }
                 if (!ImageConversion.LoadImage(texture, frame.Jpeg, false))
                 {
-                    _log.LogWarning("无法解码摄像头 #" + frame.CameraIndex + " 的 JPEG 帧");
+                    if (candidate != null)
+                        UnityEngine.Object.Destroy(candidate);
+                    LogDecodeWarning(
+                        frame.CameraIndex,
+                        "无法解码摄像头 #" + frame.CameraIndex
+                            + " 的 JPEG 帧");
                     return;
                 }
                 if (!_frameRates.TryGetValue(frame.CameraIndex, out var tracker))
@@ -76,18 +104,54 @@ namespace CongyinReminderMod
                     _frameRates[frame.CameraIndex] = tracker;
                 }
                 tracker.Record(Time.realtimeSinceStartupAsDouble);
+                if (candidate != null)
+                    _textures[frame.CameraIndex] = candidate;
             }
             catch (Exception exception)
             {
-                _log.LogWarning("更新摄像头画面失败: " + exception.Message);
+                if (candidate != null)
+                    UnityEngine.Object.Destroy(candidate);
+                LogDecodeWarning(
+                    frame.CameraIndex,
+                    "更新摄像头 #" + frame.CameraIndex
+                        + " 画面失败: " + exception.Message);
             }
+        }
+
+        private void LogDecodeWarning(int cameraIndex, string message)
+        {
+            var now = Time.realtimeSinceStartupAsDouble;
+            if (_lastDecodeWarningAt.TryGetValue(cameraIndex, out var last)
+                && now >= last
+                && now - last < DecodeWarningIntervalSeconds)
+            {
+                return;
+            }
+            _lastDecodeWarningAt[cameraIndex] = now;
+            _log.LogWarning(message);
         }
 
         public float Draw()
         {
             if (!_settings.ShowCameraVideo.Value || _textures.Count == 0)
+            {
+                CancelResize();
                 return 0f;
+            }
 
+            try
+            {
+                return DrawVisibleWindows();
+            }
+            catch
+            {
+                CancelResize();
+                throw;
+            }
+        }
+
+        private float DrawVisibleWindows()
+        {
             var cameraIndexes = new List<int>(_textures.Keys);
             cameraIndexes.Sort();
             var configuredHeight = _settings.CameraHeight.Value;
@@ -111,12 +175,24 @@ namespace CongyinReminderMod
             var availableWidth = Math.Max(
                 1f,
                 safeScreenWidth - Margin * (columns + 1));
-            var tileWidth = Math.Max(
+            var requestedTileWidth = Math.Max(
                 1f,
                 Math.Min(targetWidth, availableWidth / columns));
-            var tileHeight = Math.Max(
+            var requestedTileHeight = Math.Max(
                 1f,
-                tileWidth / CameraWindowGeometry.AspectRatio);
+                requestedTileWidth / CameraWindowGeometry.AspectRatio);
+            var fittedTile = CameraWindowGeometry.FitToScreen(
+                new CameraWindowRect(
+                    0f,
+                    0f,
+                    requestedTileWidth,
+                    requestedTileHeight),
+                Screen.width,
+                Screen.height,
+                MinContentHeight,
+                ChromeHeight);
+            var tileWidth = fittedTile.Width;
+            var tileHeight = fittedTile.Height;
             var contentWidth = columns * tileWidth + (columns - 1) * Margin;
             var startX = (safeScreenWidth - contentWidth) / 2f;
 
@@ -217,19 +293,20 @@ namespace CongyinReminderMod
                 0x434800 + cameraIndex,
                 FocusType.Passive,
                 handle);
-            var screenMouse = new Vector2(
-                windowRect.X + current.mousePosition.x,
-                windowRect.Y + current.mousePosition.y);
+            var screenMouse = GUIUtility.GUIToScreenPoint(
+                current.mousePosition);
 
             if (_resizingCamera == cameraIndex
-                && _resizeControlId >= 0
-                && GUIUtility.hotControl != _resizeControlId)
+                && (_resizeControlId != controlId
+                    || GUIUtility.hotControl != _resizeControlId))
             {
                 CancelResize();
             }
 
-            if (current.type == EventType.MouseDown
+            var controlEventType = current.GetTypeForControl(controlId);
+            if (controlEventType == EventType.MouseDown
                 && current.button == 0
+                && GUIUtility.hotControl == 0
                 && handle.Contains(current.mousePosition))
             {
                 _resizingCamera = cameraIndex;
@@ -242,8 +319,9 @@ namespace CongyinReminderMod
             }
 
             if (_resizingCamera == cameraIndex
-                && GUIUtility.hotControl == _resizeControlId
-                && current.type == EventType.MouseDrag)
+                && _resizeControlId == controlId
+                && GUIUtility.hotControl == controlId
+                && controlEventType == EventType.MouseDrag)
             {
                 var delta = screenMouse - _resizeStartMouse;
                 var resized = CameraWindowGeometry.ResizeFromBottomRight(
@@ -259,8 +337,9 @@ namespace CongyinReminderMod
             }
 
             if (_resizingCamera == cameraIndex
-                && GUIUtility.hotControl == _resizeControlId
-                && current.type == EventType.MouseUp)
+                && _resizeControlId == controlId
+                && GUIUtility.hotControl == controlId
+                && controlEventType == EventType.MouseUp)
             {
                 var delta = screenMouse - _resizeStartMouse;
                 var resized = CameraWindowGeometry.ResizeFromBottomRight(
@@ -274,6 +353,14 @@ namespace CongyinReminderMod
                 CancelResize();
                 current.Use();
                 return resized;
+            }
+
+            if (_resizingCamera == cameraIndex
+                && _resizeControlId == controlId
+                && controlEventType == EventType.Ignore)
+            {
+                CancelResize();
+                return null;
             }
 
             if (_resizingCamera != cameraIndex)
@@ -298,6 +385,12 @@ namespace CongyinReminderMod
             _resizingCamera = -1;
         }
 
+        private void OnApplicationFocusChanged(bool hasFocus)
+        {
+            if (!hasFocus)
+                CancelResize();
+        }
+
         public void ResetLayout()
         {
             _layout.Reset();
@@ -307,12 +400,15 @@ namespace CongyinReminderMod
 
         public void Dispose()
         {
+            Application.focusChanged -= OnApplicationFocusChanged;
             foreach (var texture in _textures.Values)
                 UnityEngine.Object.Destroy(texture);
             _textures.Clear();
             _activeCameras.Clear();
+            _hasAuthoritativeTopology = false;
             _layout.Reset();
             _frameRates.Clear();
+            _lastDecodeWarningAt.Clear();
             CancelResize();
         }
     }
