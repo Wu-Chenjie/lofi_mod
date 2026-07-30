@@ -34,22 +34,45 @@ namespace CongyinReminderMod
             float minContentHeight,
             float chromeHeight)
         {
-            var widthDeltaFromY = dragDeltaY * AspectRatio;
-            var dominantDelta = Math.Abs(dragDeltaX) >= Math.Abs(widthDeltaFromY)
-                ? dragDeltaX
-                : widthDeltaFromY;
-            var requestedWidth = start.Width + dominantDelta;
-            var requested = new CameraWindowRect(
-                start.X,
-                start.Y,
-                requestedWidth,
-                requestedWidth / AspectRatio);
-            return FitToScreen(
-                requested,
+            ValidateFinite(dragDeltaX, nameof(dragDeltaX));
+            ValidateFinite(dragDeltaY, nameof(dragDeltaY));
+            ValidateRect(start, nameof(start));
+            ValidateFitArguments(
                 screenWidth,
                 screenHeight,
                 minContentHeight,
                 chromeHeight);
+            var safeScreenWidth = Math.Max(1f, screenWidth);
+            var safeScreenHeight = Math.Max(1f, screenHeight);
+            var anchor = start.X >= 0f
+                && start.Y >= 0f
+                && start.Right <= safeScreenWidth
+                && start.Bottom <= safeScreenHeight
+                ? start
+                : FitToScreen(
+                    start,
+                    screenWidth,
+                    screenHeight,
+                    minContentHeight,
+                    chromeHeight);
+            var widthDeltaFromY = dragDeltaY * AspectRatio;
+            var dominantDelta = Math.Abs(dragDeltaX) >= Math.Abs(widthDeltaFromY)
+                ? dragDeltaX
+                : widthDeltaFromY;
+            var requestedWidth = anchor.Width + dominantDelta;
+            var maximumWidth = Math.Min(
+                safeScreenWidth - anchor.X,
+                (safeScreenHeight - anchor.Y) * AspectRatio);
+            var preferredMinimumWidth = Math.Max(
+                1f,
+                minContentHeight + chromeHeight) * AspectRatio;
+            var minimumWidth = Math.Min(preferredMinimumWidth, maximumWidth);
+            var width = Clamp(requestedWidth, minimumWidth, maximumWidth);
+            return new CameraWindowRect(
+                anchor.X,
+                anchor.Y,
+                width,
+                width / AspectRatio);
         }
 
         public static CameraWindowRect FitToScreen(
@@ -59,6 +82,14 @@ namespace CongyinReminderMod
             float minContentHeight,
             float chromeHeight)
         {
+            ValidateRect(rect, nameof(rect));
+            ValidateFitArguments(
+                screenWidth,
+                screenHeight,
+                minContentHeight,
+                chromeHeight);
+            // Unity may briefly report a non-positive screen during a display
+            // transition. Fit against 1x1 without mutating stored layout intent.
             var safeScreenWidth = Math.Max(1f, screenWidth);
             var safeScreenHeight = Math.Max(1f, screenHeight);
             var maximumWidth = Math.Min(
@@ -77,13 +108,61 @@ namespace CongyinReminderMod
 
         private static float Clamp(float value, float minimum, float maximum) =>
             Math.Max(minimum, Math.Min(maximum, value));
+
+        internal static void ValidateRect(
+            CameraWindowRect rect,
+            string parameterName)
+        {
+            if (!IsFinite(rect.X)
+                || !IsFinite(rect.Y)
+                || !IsFinite(rect.Width)
+                || !IsFinite(rect.Height)
+                || rect.Width <= 0f
+                || rect.Height <= 0f
+                || !IsFinite(rect.Right)
+                || !IsFinite(rect.Bottom))
+            {
+                throw new ArgumentOutOfRangeException(parameterName);
+            }
+        }
+
+        private static void ValidateFinite(float value, string parameterName)
+        {
+            if (!IsFinite(value))
+                throw new ArgumentOutOfRangeException(parameterName);
+        }
+
+        private static void ValidateFitArguments(
+            float screenWidth,
+            float screenHeight,
+            float minContentHeight,
+            float chromeHeight)
+        {
+            ValidateFinite(screenWidth, nameof(screenWidth));
+            ValidateFinite(screenHeight, nameof(screenHeight));
+            ValidateNonNegativeFinite(
+                minContentHeight,
+                nameof(minContentHeight));
+            ValidateNonNegativeFinite(chromeHeight, nameof(chromeHeight));
+        }
+
+        private static void ValidateNonNegativeFinite(
+            float value,
+            string parameterName)
+        {
+            ValidateFinite(value, parameterName);
+            if (value < 0f)
+                throw new ArgumentOutOfRangeException(parameterName);
+        }
+
+        private static bool IsFinite(float value) =>
+            !float.IsNaN(value) && !float.IsInfinity(value);
     }
 
     internal sealed class CameraWindowLayoutState
     {
-        private readonly Dictionary<int, CameraWindowRect> _rects =
+        private readonly Dictionary<int, CameraWindowRect> _manualRects =
             new Dictionary<int, CameraWindowRect>();
-        private readonly HashSet<int> _manual = new HashSet<int>();
 
         public CameraWindowRect Resolve(
             int cameraIndex,
@@ -93,18 +172,18 @@ namespace CongyinReminderMod
             float minContentHeight,
             float chromeHeight)
         {
-            var source = _manual.Contains(cameraIndex)
-                && _rects.TryGetValue(cameraIndex, out var stored)
-                    ? stored
-                    : defaultRect;
-            var fitted = CameraWindowGeometry.FitToScreen(
+            CameraWindowGeometry.ValidateRect(
+                defaultRect,
+                nameof(defaultRect));
+            var source = _manualRects.TryGetValue(cameraIndex, out var stored)
+                ? stored
+                : defaultRect;
+            return CameraWindowGeometry.FitToScreen(
                 source,
                 screenWidth,
                 screenHeight,
                 minContentHeight,
                 chromeHeight);
-            _rects[cameraIndex] = fitted;
-            return fitted;
         }
 
         public void Store(
@@ -112,23 +191,27 @@ namespace CongyinReminderMod
             CameraWindowRect rect,
             bool manuallyAdjusted)
         {
-            _rects[cameraIndex] = rect;
+            CameraWindowGeometry.ValidateRect(rect, nameof(rect));
             if (manuallyAdjusted)
-                _manual.Add(cameraIndex);
+            {
+                _manualRects[cameraIndex] = rect;
+                return;
+            }
+
+            _manualRects.Remove(cameraIndex);
         }
 
-        public bool IsManual(int cameraIndex) => _manual.Contains(cameraIndex);
+        public bool IsManual(int cameraIndex) =>
+            _manualRects.ContainsKey(cameraIndex);
 
         public void Remove(int cameraIndex)
         {
-            _rects.Remove(cameraIndex);
-            _manual.Remove(cameraIndex);
+            _manualRects.Remove(cameraIndex);
         }
 
         public void Reset()
         {
-            _rects.Clear();
-            _manual.Clear();
+            _manualRects.Clear();
         }
     }
 }
