@@ -45,9 +45,9 @@ namespace CongyinReminderMod
             var safeScreenWidth = Math.Max(1f, screenWidth);
             var safeScreenHeight = Math.Max(1f, screenHeight);
             var anchor = start.X >= 0f
+                && start.X < safeScreenWidth
                 && start.Y >= 0f
-                && start.Right <= safeScreenWidth
-                && start.Bottom <= safeScreenHeight
+                && start.Y < safeScreenHeight
                 ? start
                 : FitToScreen(
                     start,

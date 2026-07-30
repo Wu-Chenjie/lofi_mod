@@ -104,6 +104,22 @@ public sealed class CameraWindowGeometryTests
     }
 
     [Fact]
+    public void BottomRightResizeKeepsOnScreenAnchorWhenStartingSizeOverflows()
+    {
+        var start = new CameraWindowRect(700f, 500f, 320f, 180f);
+
+        var resized = CameraWindowGeometry.ResizeFromBottomRight(
+            start, 200f, 0f, 800f, 600f, 100f, ChromeHeight);
+
+        Assert.Equal(700f, resized.X);
+        Assert.Equal(500f, resized.Y);
+        Assert.Equal(100f, resized.Width, 3);
+        Assert.Equal(56.25f, resized.Height, 3);
+        Assert.Equal(800f, resized.Right, 3);
+        Assert.True(resized.Bottom <= 600f);
+    }
+
+    [Fact]
     public void BottomRightResizeNormalizesAnOutOfBoundsStartBeforeDragging()
     {
         var start = new CameraWindowRect(900f, 700f, 320f, 180f);
