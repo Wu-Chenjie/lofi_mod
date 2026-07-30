@@ -156,7 +156,7 @@ dotnet test CongyinReminderMod.Tests/CongyinReminderMod.Tests.csproj -v minimal
 
 ## 部署回滚
 
-两个部署脚本都会在覆盖前创建 `BepInEx/plugins/CongyinReminder/backups/<时间戳>/`，并在存在时备份已安装 DLL 和 `BepInEx/config/com.lofi.congyin-reminder.cfg`。回滚时退出游戏，把对应时间戳中的 DLL/配置复制回原位置。若新 Detect 模型不兼容，可在 YAML 中把 `model.detect` 临时改回 `yolov8n.pt`；其余拆分参数仍可保留。
+两个部署脚本都会在覆盖前创建 `BepInEx/backups/CongyinReminder/<时间戳>/`，并在存在时备份已安装 DLL 和 `BepInEx/config/com.lofi.congyin-reminder.cfg`。备份必须位于 `BepInEx/plugins` 之外，避免 BepInEx 把旧 DLL 递归扫描为重复插件；若检测到旧版 `BepInEx/plugins/CongyinReminder/backups/`，部署脚本会先将整个目录保留式迁移为 `BepInEx/backups/CongyinReminder/migrated-from-plugins-<时间戳>/`，迁移失败则停止部署。回滚时退出游戏，把对应时间戳中的 DLL/配置复制回原位置。若新 Detect 模型不兼容，可在 YAML 中把 `model.detect` 临时改回 `yolov8n.pt`；其余拆分参数仍可保留。
 
 ## 已知边界
 

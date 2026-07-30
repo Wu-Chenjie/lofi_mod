@@ -44,7 +44,18 @@ $destination = Join-Path $bepInEx "plugins/CongyinReminder"
 New-Item -ItemType Directory -Force -Path $destination | Out-Null
 $dll = Join-Path $root "CongyinReminderMod/bin/$Configuration/netstandard2.1/CongyinReminderMod.dll"
 $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
-$backup = Join-Path $destination "backups/$timestamp"
+$backupRoot = Join-Path $bepInEx "backups/CongyinReminder"
+$legacyBackup = Join-Path $destination "backups"
+New-Item -ItemType Directory -Force -Path $backupRoot | Out-Null
+if (Test-Path -LiteralPath $legacyBackup -PathType Container) {
+    $legacyMigration = Join-Path $backupRoot "migrated-from-plugins-$timestamp"
+    if (Test-Path -LiteralPath $legacyMigration) {
+        throw "Legacy backup migration destination already exists: $legacyMigration"
+    }
+    Move-Item -LiteralPath $legacyBackup -Destination $legacyMigration
+    Write-Host "Moved legacy plugin backups to $legacyMigration"
+}
+$backup = Join-Path $backupRoot $timestamp
 New-Item -ItemType Directory -Force -Path $backup | Out-Null
 $installedDll = Join-Path $destination "CongyinReminderMod.dll"
 $generatedConfig = Join-Path $bepInEx "config/com.lofi.congyin-reminder.cfg"

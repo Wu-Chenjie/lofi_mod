@@ -228,8 +228,20 @@ printf '\n[4/4] 部署 Mod\n'
 DESTINATION="$BEPINEX_DIR/plugins/CongyinReminder"
 mkdir -p "$DESTINATION/audio"
 timestamp="$(date +%Y%m%d-%H%M%S)"
-BACKUP_DIR="$DESTINATION/backups/$timestamp"
+BACKUP_ROOT="$BEPINEX_DIR/backups/CongyinReminder"
+BACKUP_DIR="$BACKUP_ROOT/$timestamp"
+LEGACY_BACKUP_DIR="$DESTINATION/backups"
 CONFIG_FILE="$BEPINEX_DIR/config/com.lofi.congyin-reminder.cfg"
+mkdir -p "$BACKUP_ROOT"
+if [[ -d "$LEGACY_BACKUP_DIR" ]]; then
+    LEGACY_MIGRATION_DIR="$BACKUP_ROOT/migrated-from-plugins-$timestamp"
+    if [[ -e "$LEGACY_MIGRATION_DIR" ]]; then
+        printf 'Legacy backup migration destination already exists: %s\n' "$LEGACY_MIGRATION_DIR" >&2
+        exit 1
+    fi
+    mv -- "$LEGACY_BACKUP_DIR" "$LEGACY_MIGRATION_DIR"
+    printf 'Moved legacy plugin backups to %s\n' "$LEGACY_MIGRATION_DIR"
+fi
 mkdir -p "$BACKUP_DIR"
 if [[ -f "$DESTINATION/CongyinReminderMod.dll" ]]; then
     cp -f "$DESTINATION/CongyinReminderMod.dll" "$BACKUP_DIR/CongyinReminderMod.dll"
