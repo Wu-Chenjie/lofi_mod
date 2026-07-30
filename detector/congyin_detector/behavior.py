@@ -18,6 +18,10 @@ class Observation:
     lying_pose: bool = False
     confidence: float = 0.0
     phone_body_overlap: bool = False
+    phone_overlap_confidence: float | None = None
+    phone_strong_confidence: float | None = None
+    phone_weak_confidence: float | None = None
+    lying_confidence: float | None = None
 
 
 def merge_observations(observations: list[Observation], timestamp: float) -> Observation:
@@ -34,15 +38,44 @@ def merge_observations(observations: list[Observation], timestamp: float) -> Obs
     phone_weak = any(item.phone_weak for item in observations)
     phone_body_overlap = any(item.phone_body_overlap for item in observations)
     lying_hit = any(observation.lying_pose for observation in observations)
-    phone_confidences = [
+    phone_overlap_confidence = max(
+        (
+            observation.confidence
+            for observation in observations
+            if observation.phone_body_overlap
+        ),
+        default=None,
+    )
+    phone_strong_confidence = max(
+        (
+            observation.confidence
+            for observation in observations
+            if strong_for(observation)
+        ),
+        default=None,
+    )
+    phone_weak_confidence = max(
+        (
+            observation.confidence
+            for observation in observations
+            if observation.phone_weak
+        ),
+        default=None,
+    )
+    lying_confidence = max(
+        (
+            observation.confidence
+            for observation in observations
+            if observation.lying_pose
+        ),
+        default=None,
+    )
+    relevant_confidences = [
         observation.confidence
         for observation in observations
-        if phone_evidence_for(observation)
-    ]
-    relevant_confidences = phone_confidences or [
-        observation.confidence
-        for observation in observations
-        if observation.person_present or observation.lying_pose
+        if observation.person_present
+        or phone_evidence_for(observation)
+        or observation.lying_pose
     ]
     return Observation(
         timestamp=timestamp,
@@ -57,6 +90,10 @@ def merge_observations(observations: list[Observation], timestamp: float) -> Obs
         lying_pose=lying_hit,
         confidence=max(relevant_confidences, default=0.0),
         phone_body_overlap=phone_body_overlap,
+        phone_overlap_confidence=phone_overlap_confidence,
+        phone_strong_confidence=phone_strong_confidence,
+        phone_weak_confidence=phone_weak_confidence,
+        lying_confidence=lying_confidence,
     )
 
 
@@ -203,7 +240,9 @@ class PhoneTemporalRule:
         overlap: bool,
         strong: bool,
         weak: bool,
-        confidence: float,
+        overlap_confidence: float,
+        strong_confidence: float,
+        weak_confidence: float,
     ) -> EventMessage | None:
         if self._overlap_samples:
             gap = now - self._overlap_samples[-1][0]
@@ -213,9 +252,13 @@ class PhoneTemporalRule:
                 self._overlap_samples.clear()
 
         combined = strong or weak
-        self._overlap_samples.append((now, overlap, confidence))
-        self._strong_samples.append((now, strong, confidence))
-        self._weak_samples.append((now, combined, confidence))
+        combined_confidence = max(
+            strong_confidence if strong else 0.0,
+            weak_confidence if weak else 0.0,
+        )
+        self._overlap_samples.append((now, overlap, overlap_confidence))
+        self._strong_samples.append((now, strong, strong_confidence))
+        self._weak_samples.append((now, combined, combined_confidence))
         self._prune(self._overlap_samples, now - self.overlap_duration_sec)
         self._prune(self._strong_samples, now - self.strong_duration_sec)
         self._prune(self._weak_samples, now - self.weak_duration_sec)
@@ -523,6 +566,26 @@ class BehaviorEngine:
         phone_overlap = observation.person_present and observation.phone_body_overlap
         phone_strong = observation.person_present and phone_strong
         phone_weak = observation.person_present and observation.phone_weak
+        phone_overlap_confidence = (
+            observation.phone_overlap_confidence
+            if observation.phone_overlap_confidence is not None
+            else observation.confidence
+        )
+        phone_strong_confidence = (
+            observation.phone_strong_confidence
+            if observation.phone_strong_confidence is not None
+            else observation.confidence
+        )
+        phone_weak_confidence = (
+            observation.phone_weak_confidence
+            if observation.phone_weak_confidence is not None
+            else observation.confidence
+        )
+        lying_confidence = (
+            observation.lying_confidence
+            if observation.lying_confidence is not None
+            else observation.confidence
+        )
         conditions = {
             "lying": observation.person_present and observation.lying_pose,
             "away": not observation.person_present,
@@ -538,12 +601,17 @@ class BehaviorEngine:
                 phone_overlap,
                 phone_strong,
                 phone_weak,
-                observation.confidence,
+                phone_overlap_confidence,
+                phone_strong_confidence,
+                phone_weak_confidence,
             )
             if phone_event and "phone" in self.enabled:
                 events.append(phone_event)
             for name, rule in self._rules.items():
-                event = rule.update(now, conditions[name], observation.confidence)
+                confidence = (
+                    lying_confidence if name == "lying" else observation.confidence
+                )
+                event = rule.update(now, conditions[name], confidence)
                 if event and name in self.enabled:
                     events.append(event)
 

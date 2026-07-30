@@ -90,6 +90,129 @@ class BehaviorEngineTests(unittest.TestCase):
         self.assertEqual(0.1, overlap_events[0].confidence)
         self.assertEqual(0.1, strong_events[0].confidence)
 
+    def test_merged_phone_priority_keeps_overlap_camera_confidence(self) -> None:
+        engine = self.make_engine(
+            phone_overlap_sec=2,
+            phone_overlap_vote_ratio=1,
+            phone_sec=2,
+            phone_strong_vote_ratio=1,
+            phone_weak_sec=2,
+            phone_weak_vote_ratio=1,
+            cooldown_sec=0,
+        )
+        events = []
+        for t in (0, 0.5, 1, 1.5, 2):
+            merged = merge_observations(
+                [
+                    obs(t, phone_body_overlap=True, confidence=0.2),
+                    obs(t, phone_strong=True, confidence=0.99),
+                ],
+                t,
+            )
+            events.extend(engine.update(merged).events)
+
+        self.assertEqual(["phone"], [event.behavior for event in events])
+        self.assertEqual(0.2, events[0].confidence)
+
+    def test_merged_phone_and_lying_keep_independent_confidences(self) -> None:
+        engine = self.make_engine(
+            phone_overlap_sec=2,
+            phone_overlap_vote_ratio=1,
+            lying_sec=2,
+            vote_ratio=1,
+            cooldown_sec=0,
+        )
+        events = []
+        for t in (0, 0.5, 1, 1.5, 2):
+            merged = merge_observations(
+                [
+                    obs(t, phone_body_overlap=True, confidence=0.2),
+                    obs(t, lying_pose=True, confidence=0.99),
+                ],
+                t,
+            )
+            events.extend(engine.update(merged).events)
+
+        confidences = {event.behavior: event.confidence for event in events}
+        self.assertEqual(0.2, confidences["phone"])
+        self.assertEqual(0.99, confidences["lying"])
+
+    def test_zero_channel_confidence_does_not_fall_back_to_aggregate(self) -> None:
+        engine = self.make_engine(
+            phone_overlap_sec=1,
+            phone_overlap_vote_ratio=1,
+            cooldown_sec=0,
+        )
+        events = []
+        for t in (0, 0.5, 1):
+            events.extend(
+                engine.update(
+                    obs(
+                        t,
+                        phone_body_overlap=True,
+                        phone_overlap_confidence=0.0,
+                    )
+                ).events
+            )
+
+        self.assertEqual(0.0, events[0].confidence)
+
+    def test_weak_window_uses_maximum_active_source_confidence(self) -> None:
+        engine = self.make_engine(
+            phone_sec=10,
+            phone_weak_sec=1,
+            phone_weak_vote_ratio=1,
+            cooldown_sec=0,
+        )
+        events = []
+        for t in (0, 0.5, 1):
+            events.extend(
+                engine.update(
+                    obs(
+                        t,
+                        phone_weak=True,
+                        phone_strong_confidence=0.99,
+                        phone_weak_confidence=0.2,
+                    )
+                ).events
+            )
+
+        self.assertEqual(0.2, events[0].confidence)
+
+        both_active_engine = self.make_engine(
+            phone_sec=10,
+            phone_weak_sec=1,
+            phone_weak_vote_ratio=1,
+            cooldown_sec=0,
+        )
+        both_active_events = []
+        for t in (0, 0.5, 1):
+            both_active_events.extend(
+                both_active_engine.update(
+                    obs(
+                        t,
+                        phone_strong=True,
+                        phone_weak=True,
+                        phone_strong_confidence=0.2,
+                        phone_weak_confidence=0.8,
+                    )
+                ).events
+            )
+
+        self.assertEqual(0.8, both_active_events[0].confidence)
+
+    def test_observation_channel_confidences_follow_all_legacy_fields(self) -> None:
+        self.assertEqual(
+            [
+                "phone_body_overlap",
+                "phone_overlap_confidence",
+                "phone_strong_confidence",
+                "phone_weak_confidence",
+                "lying_confidence",
+            ],
+            [field.name for field in fields(Observation)][-5:],
+        )
+
     def test_phone_window_requires_positive_current_sample(self) -> None:
         engine = self.make_engine(
             phone_overlap_sec=2,
@@ -331,7 +454,7 @@ class BehaviorEngineTests(unittest.TestCase):
         self.assertTrue(already_matched.phone_body_overlap)
         self.assertEqual(0.7, already_matched.confidence)
 
-    def test_camera_merge_attributes_confidence_to_phone_evidence_view(self) -> None:
+    def test_camera_merge_preserves_aggregate_confidence(self) -> None:
         merged = merge_observations(
             [
                 obs(3, phone_body_overlap=True, confidence=0.2),
@@ -341,7 +464,7 @@ class BehaviorEngineTests(unittest.TestCase):
         )
 
         self.assertTrue(merged.phone_body_overlap)
-        self.assertEqual(0.2, merged.confidence)
+        self.assertEqual(0.99, merged.confidence)
 
     def test_phone_requires_phone_hand_and_head(self) -> None:
         engine = self.make_engine()
