@@ -6,6 +6,30 @@ from congyin_detector.config import AppConfig, load_config
 
 
 class ConfigTests(unittest.TestCase):
+    def test_video_stream_defaults_to_twenty_four_fps(self) -> None:
+        stream = AppConfig().video_stream
+
+        self.assertEqual(24, stream.fps)
+        self.assertEqual(72, stream.jpeg_quality)
+        self.assertEqual(640, stream.max_width)
+
+    def test_video_stream_accepts_thirty_but_rejects_more(self) -> None:
+        self.assertEqual(
+            30,
+            AppConfig.model_validate({"video_stream": {"fps": 30}}).video_stream.fps,
+        )
+        with self.assertRaises(ValueError):
+            AppConfig.model_validate({"video_stream": {"fps": 30.1}})
+
+    def test_formal_config_keeps_capture_and_inference_rates_separate(self) -> None:
+        config = load_config(Path(__file__).parents[1] / "config.yaml")
+
+        self.assertEqual(30, config.camera.fps)
+        self.assertEqual(5, config.model.target_fps)
+        self.assertEqual(24, config.video_stream.fps)
+        self.assertEqual(72, config.video_stream.jpeg_quality)
+        self.assertEqual(640, config.video_stream.max_width)
+
     def test_balanced_defaults_use_fixed_dual_cameras_and_split_models(self) -> None:
         config = AppConfig()
         self.assertEqual([0, 1], config.camera.indexes)

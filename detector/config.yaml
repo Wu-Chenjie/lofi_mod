@@ -51,7 +51,7 @@ server:
 
 video_stream:
   enabled: true
-  fps: 5
+  fps: 24
   jpeg_quality: 72
   max_width: 640
 

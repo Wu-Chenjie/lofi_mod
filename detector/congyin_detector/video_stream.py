@@ -14,6 +14,46 @@ VERSION = 1
 HEADER = struct.Struct("<4sBHQ")
 
 
+class LatestFrameRateLimiter:
+    def __init__(self, target_fps: float) -> None:
+        self.interval_sec = 1.0 / target_fps
+        self._last_claimed_at: dict[int, float] = {}
+
+    def claim(self, camera_index: int, now: float) -> bool:
+        last = self._last_claimed_at.get(camera_index, float("-inf"))
+        if now - last + 1e-9 < self.interval_sec:
+            return False
+        self._last_claimed_at[camera_index] = now
+        return True
+
+    def forget(self, camera_index: int) -> None:
+        self._last_claimed_at.pop(camera_index, None)
+
+
+class LatestFrameBuffer:
+    def __init__(self) -> None:
+        self._frames: dict[int, np.ndarray] = {}
+
+    def put(self, camera_index: int, frame: np.ndarray) -> None:
+        self._frames[camera_index] = frame
+
+    def take_ready(
+        self, limiter: LatestFrameRateLimiter, now: float
+    ) -> dict[int, np.ndarray]:
+        selected: dict[int, np.ndarray] = {}
+        for camera_index in sorted(self._frames):
+            if not limiter.claim(camera_index, now):
+                continue
+            selected[camera_index] = self._frames.pop(camera_index)
+        return selected
+
+    def discard(self, camera_index: int) -> None:
+        self._frames.pop(camera_index, None)
+
+    def clear(self) -> None:
+        self._frames.clear()
+
+
 def encode_camera_frame(
     camera_index: int, frame: np.ndarray, config: VideoStreamConfig
 ) -> bytes | None:

@@ -116,7 +116,7 @@ class ServerConfig(StrictModel):
 
 class VideoStreamConfig(StrictModel):
     enabled: bool = True
-    fps: float = Field(5, ge=1, le=15)
+    fps: float = Field(24, ge=1, le=30)
     jpeg_quality: int = Field(72, ge=30, le=95)
     max_width: int = Field(640, ge=160, le=1280)
 
