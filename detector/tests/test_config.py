@@ -13,7 +13,11 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(72, stream.jpeg_quality)
         self.assertEqual(640, stream.max_width)
 
-    def test_video_stream_accepts_thirty_but_rejects_more(self) -> None:
+    def test_video_stream_accepts_fps_bounds_but_rejects_more(self) -> None:
+        self.assertEqual(
+            1,
+            AppConfig.model_validate({"video_stream": {"fps": 1}}).video_stream.fps,
+        )
         self.assertEqual(
             30,
             AppConfig.model_validate({"video_stream": {"fps": 30}}).video_stream.fps,

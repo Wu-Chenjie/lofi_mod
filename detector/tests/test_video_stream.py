@@ -48,13 +48,15 @@ class LatestFrameRateLimiterTests(unittest.TestCase):
         self.assertFalse(limiter.claim(0, 2.01))
         self.assertTrue(limiter.claim(0, 2.0 + 1 / 24))
 
-    def test_forget_allows_restarted_camera_to_send_immediately(self) -> None:
+    def test_forget_resets_only_the_restarted_camera(self) -> None:
         limiter = LatestFrameRateLimiter(24)
         limiter.claim(3, 5.0)
+        limiter.claim(4, 5.0)
 
         limiter.forget(3)
 
         self.assertTrue(limiter.claim(3, 5.01))
+        self.assertFalse(limiter.claim(4, 5.01))
 
 
 class LatestFrameBufferTests(unittest.TestCase):
