@@ -27,18 +27,22 @@ def merge_observations(observations: list[Observation], timestamp: float) -> Obs
     def strong_for(item: Observation) -> bool:
         return item.phone_strong or (item.phone_near_hand and item.head_down)
 
+    def phone_evidence_for(item: Observation) -> bool:
+        return item.phone_body_overlap or strong_for(item) or item.phone_weak
+
     phone_strong = any(strong_for(item) for item in observations)
     phone_weak = any(item.phone_weak for item in observations)
     phone_body_overlap = any(item.phone_body_overlap for item in observations)
     lying_hit = any(observation.lying_pose for observation in observations)
-    relevant_confidences = [
+    phone_confidences = [
         observation.confidence
         for observation in observations
-        if observation.person_present
-        or strong_for(observation)
-        or observation.phone_weak
-        or observation.phone_body_overlap
-        or observation.lying_pose
+        if phone_evidence_for(observation)
+    ]
+    relevant_confidences = phone_confidences or [
+        observation.confidence
+        for observation in observations
+        if observation.person_present or observation.lying_pose
     ]
     return Observation(
         timestamp=timestamp,
@@ -205,6 +209,8 @@ class PhoneTemporalRule:
             gap = now - self._overlap_samples[-1][0]
             if gap < 0 or gap > self.MAX_SAMPLE_GAP_SEC:
                 self.reset()
+            elif gap > self.overlap_duration_sec:
+                self._overlap_samples.clear()
 
         combined = strong or weak
         self._overlap_samples.append((now, overlap, confidence))

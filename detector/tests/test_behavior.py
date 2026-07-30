@@ -119,6 +119,21 @@ class BehaviorEngineTests(unittest.TestCase):
             ["phone"], [event.behavior for output in outputs for event in output.events]
         )
 
+    def test_sparse_phone_overlap_restarts_its_fast_window(self) -> None:
+        engine = self.make_engine(
+            phone_overlap_sec=2,
+            phone_overlap_vote_ratio=1,
+            cooldown_sec=0,
+        )
+
+        first = engine.update(obs(0, phone_body_overlap=True))
+        sparse = engine.update(obs(4.9, phone_body_overlap=True))
+
+        self.assertFalse(first.events)
+        self.assertFalse(sparse.events)
+        self.assertEqual(0, engine.phone_progress.overlap.elapsed_sec)
+        self.assertEqual(1, engine.phone_progress.overlap.vote_ratio)
+
     def test_continuing_phone_overlap_emits_once_while_latched(self) -> None:
         engine = self.make_engine(phone_overlap_sec=2, cooldown_sec=0)
 
@@ -315,6 +330,18 @@ class BehaviorEngineTests(unittest.TestCase):
         )
         self.assertTrue(already_matched.phone_body_overlap)
         self.assertEqual(0.7, already_matched.confidence)
+
+    def test_camera_merge_attributes_confidence_to_phone_evidence_view(self) -> None:
+        merged = merge_observations(
+            [
+                obs(3, phone_body_overlap=True, confidence=0.2),
+                obs(3, confidence=0.99),
+            ],
+            3,
+        )
+
+        self.assertTrue(merged.phone_body_overlap)
+        self.assertEqual(0.2, merged.confidence)
 
     def test_phone_requires_phone_hand_and_head(self) -> None:
         engine = self.make_engine()
