@@ -81,6 +81,20 @@ public sealed class FrameRateTrackerTests
     }
 
     [Fact]
+    public void ResetClearsOldHistoryBeforeTrackingANewTimeline()
+    {
+        var tracker = new FrameRateTracker();
+        tracker.Record(10.0);
+        tracker.Record(10.5);
+
+        tracker.Reset();
+        tracker.Record(1.0);
+        tracker.Record(1.5);
+
+        Assert.Equal(2.0, tracker.GetFramesPerSecond(1.5), 1);
+    }
+
+    [Fact]
     public void DefaultWindowKeepsExactBoundaryAndExpiresImmediatelyAfter()
     {
         var tracker = new FrameRateTracker();
@@ -149,5 +163,18 @@ public sealed class FrameRateTrackerTests
         tracker.Record(1.0);
 
         Assert.Equal(0.0, tracker.GetFramesPerSecond(1.0), 1);
+    }
+
+    [Fact]
+    public void BackwardsRecordClearsOldHistoryBeforeTrackingANewTimeline()
+    {
+        var tracker = new FrameRateTracker(windowSeconds: 1.5);
+        tracker.Record(10.0);
+        tracker.Record(10.5);
+
+        tracker.Record(1.0);
+        tracker.Record(1.5);
+
+        Assert.Equal(2.0, tracker.GetFramesPerSecond(1.5), 1);
     }
 }
