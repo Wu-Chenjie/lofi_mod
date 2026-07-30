@@ -118,7 +118,7 @@ BepInEx/plugins/CongyinReminder/audio/
 
 ## 3. 聪音原生点击反馈
 
-`phone` 和 `lying` 会先显示文字，再尝试调用 `Bulbul.FacilityClickHeroine.ReactionReady(Normal)`，复用游戏点击聪音时的完整反应链。`away` 和 `sit_too_long` 继续显示文字并走现有声音路径。类型、场景实例或方法不可用、游戏状态拒绝反应、或者反射异常时，会自动回退到原有动画/语音/自定义音频/双音提示；不会强行切换游戏状态机。失败日志按相同原因每 30 秒最多记录一次。
+`phone` 和 `lying` 会先显示文字，再尝试调用 `Bulbul.FacilityClickHeroine.ReactionReady(Click)`，复用游戏点击聪音时的完整反应链。调用器按名称精确要求参数枚举存在 `Click` 成员，不会把任意底层值为 `0` 的别名当作点击反应。`away` 和 `sit_too_long` 继续显示文字并走现有声音路径。类型、场景实例、方法或 `Click` 枚举成员不可用、游戏状态拒绝反应、或者反射异常时，会自动回退到原有动画/语音/自定义音频/双音提示；不会强行切换游戏状态机。失败日志按相同原因每 30 秒最多记录一次。
 
 ## 4. 协议与控制
 
@@ -156,6 +156,6 @@ dotnet test CongyinReminderMod.Tests/CongyinReminderMod.Tests.csproj -v minimal
 
 ## 已知边界
 
-- 原生反应桥依赖当前游戏版本仍存在 `Bulbul.FacilityClickHeroine.ReactionReady(enum)`；签名变化时会安全回退并记录日志。
+- 原生反应桥依赖当前游戏版本仍存在 `Bulbul.FacilityClickHeroine.ReactionReady(enum)`，且参数枚举包含名为 `Click` 的成员；签名或成员名变化时会安全回退并记录日志。
 - 趴桌是基于 COCO 姿态的启发式识别。固定工位通常够用，侧身、遮挡严重的场景可能需要后续自采数据微调。
 - 本仓库不包含模型权重、游戏音频或游戏程序集。

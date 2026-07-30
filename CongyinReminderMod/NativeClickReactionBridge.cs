@@ -23,6 +23,22 @@ namespace CongyinReminderMod
 
         public bool TryReact()
         {
+            try
+            {
+                return TryReactCore();
+            }
+            catch (Exception exception)
+            {
+                var unwrapped = exception is TargetInvocationException invocation && invocation.InnerException != null
+                    ? invocation.InnerException
+                    : exception;
+                Warn("原生点击反应调用异常: " + unwrapped.Message);
+                return false;
+            }
+        }
+
+        private bool TryReactCore()
+        {
             if (!TryResolveMetadata(out var error))
             {
                 Warn(error);
@@ -38,7 +54,7 @@ namespace CongyinReminderMod
 
             if (!NativeReactionInvoker.TryInvoke(_facilityType!, target, out error))
             {
-                Warn(error.Length > 0 ? error : "ReactionReady(Normal) 当前返回 false");
+                Warn(error.Length > 0 ? error : "ReactionReady(Click) 当前返回 false");
                 return false;
             }
 
@@ -82,7 +98,7 @@ namespace CongyinReminderMod
             if (!_metadataLogged)
             {
                 _metadataLogged = true;
-                _log.LogInfo("已解析聪音原生点击反应: " + _facilityType.FullName + "." + _reactionReady.Name);
+                _log.LogInfo("已解析聪音原生点击反应: " + _facilityType.FullName + "." + _reactionReady.Name + "(Click)");
             }
             return true;
         }

@@ -43,18 +43,21 @@ namespace CongyinReminderMod
             _overlayUntil = Time.unscaledTime + Math.Max(1f, _settings.OverlaySeconds.Value);
             _log.LogInfo($"收到提醒 {message.Behavior}，持续 {message.DurationSec:0.0}s，置信度 {message.Confidence:0.00}");
 
-            if (ReminderRoute.ShouldTryNativeClick(message.Behavior) && _nativeClick.TryReact())
-                return;
+            ReminderDispatcher.Dispatch(
+                message.Behavior,
+                _nativeClick.TryReact,
+                () => { _bridge.TryTriggerAnimation(message.Behavior); },
+                () => _bridge.TryPlayVoice(message.Behavior),
+                () => PlayLegacyAudio(message.Behavior));
+        }
 
-            _bridge.TryTriggerAnimation(message.Behavior);
-            if (!_bridge.TryPlayVoice(message.Behavior))
-            {
-                var path = ResolveAudioPath(_settings.AudioFor(message.Behavior));
-                if (path != null)
-                    _owner.StartCoroutine(PlayAudio(path));
-                else
-                    PlayFallbackChime();
-            }
+        private void PlayLegacyAudio(string behavior)
+        {
+            var path = ResolveAudioPath(_settings.AudioFor(behavior));
+            if (path != null)
+                _owner.StartCoroutine(PlayAudio(path));
+            else
+                PlayFallbackChime();
         }
 
         public void DrawOverlay(bool connected, string phase, float topOffset = 0f)

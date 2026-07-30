@@ -30,8 +30,25 @@ namespace CongyinReminderMod
                 }
 
                 var parameterType = methods[0].GetParameters()[0].ParameterType;
-                var normal = Enum.ToObject(parameterType, 0);
-                var result = methods[0].Invoke(target, new[] { normal });
+                object click;
+                try
+                {
+                    var clickName = Enum.GetNames(parameterType)
+                        .FirstOrDefault(name => string.Equals(name, "Click", StringComparison.Ordinal));
+                    if (clickName == null)
+                    {
+                        error = "ReactionReady 枚举参数缺少 Click 成员";
+                        return false;
+                    }
+                    click = Enum.Parse(parameterType, clickName, false);
+                }
+                catch (Exception exception)
+                {
+                    error = "无法解析 ReactionReady 枚举成员 Click: " + exception.Message;
+                    return false;
+                }
+
+                var result = methods[0].Invoke(target, new[] { click });
                 if (result is bool accepted)
                     return accepted;
                 error = "ReactionReady 返回了空值或非 bool 值";

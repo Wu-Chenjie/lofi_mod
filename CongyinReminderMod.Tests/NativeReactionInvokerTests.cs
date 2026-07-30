@@ -7,19 +7,36 @@ namespace CongyinReminderMod
     {
         private enum FakeReactionType
         {
-            Normal = 0,
-            Special = 1
+            Click = 0,
+            HeroineSelf = 1
+        }
+
+        private enum MissingClickReactionType
+        {
+            LegacyZeroAlias = 0,
+            HeroineSelf = 1
         }
 
         private sealed class FakeFacility
         {
             public bool Result { get; set; }
-            public FakeReactionType Received { get; private set; } = FakeReactionType.Special;
+            public FakeReactionType Received { get; private set; } = FakeReactionType.HeroineSelf;
 
             private bool ReactionReady(FakeReactionType reaction)
             {
                 Received = reaction;
                 return Result;
+            }
+        }
+
+        private sealed class MissingClickFacility
+        {
+            public bool Invoked { get; private set; }
+
+            public bool ReactionReady(MissingClickReactionType reaction)
+            {
+                Invoked = true;
+                return true;
             }
         }
 
@@ -35,13 +52,23 @@ namespace CongyinReminderMod
         }
 
         [Fact]
-        public void InvokesReactionReadyWithNormalEnumValue()
+        public void InvokesReactionReadyWithClickEnumMember()
         {
             var target = new FakeFacility { Result = true };
             var accepted = NativeReactionInvoker.TryInvoke(target.GetType(), target, out var error);
             Assert.True(accepted);
-            Assert.Equal(FakeReactionType.Normal, target.Received);
+            Assert.Equal(FakeReactionType.Click, target.Received);
             Assert.Equal(string.Empty, error);
+        }
+
+        [Fact]
+        public void RejectsEnumWithoutNamedClickMemberEvenWhenItHasZeroValue()
+        {
+            var target = new MissingClickFacility();
+
+            Assert.False(NativeReactionInvoker.TryInvoke(target.GetType(), target, out var error));
+            Assert.False(target.Invoked);
+            Assert.Contains("Click", error);
         }
 
         [Fact]

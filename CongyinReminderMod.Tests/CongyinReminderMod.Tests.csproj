@@ -13,6 +13,7 @@
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
     <Compile Include="..\CongyinReminderMod\ReminderRoute.cs" Link="ReminderRoute.cs" />
+    <Compile Include="..\CongyinReminderMod\ReminderDispatcher.cs" Link="ReminderDispatcher.cs" />
     <Compile Include="..\CongyinReminderMod\NativeReactionInvoker.cs" Link="NativeReactionInvoker.cs" />
   </ItemGroup>
 </Project>
