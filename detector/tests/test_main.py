@@ -1,3 +1,4 @@
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +13,86 @@ from congyin_detector.behavior import (
 )
 from congyin_detector.config import AppConfig, BehaviorConfig
 from congyin_detector.inference import InferenceResult
+
+
+class StreamCameraBatchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_encodes_cameras_concurrently_and_broadcasts_mapped_payloads(
+        self,
+    ) -> None:
+        frames = {
+            2: np.full((1, 1, 3), 2, dtype=np.uint8),
+            0: np.zeros((1, 1, 3), dtype=np.uint8),
+        }
+        all_encoders_started = threading.Barrier(len(frames), timeout=1)
+        broadcasts: list[bytes] = []
+
+        def encode(camera_index: int, _frame: np.ndarray, _config: object) -> bytes:
+            all_encoders_started.wait()
+            return f"camera-{camera_index}".encode()
+
+        async def broadcast(payload: bytes) -> None:
+            broadcasts.append(payload)
+
+        with patch.object(main, "encode_camera_frame", side_effect=encode):
+            failures = await main.stream_camera_batch(
+                frames,
+                AppConfig().video_stream,
+                broadcast,
+            )
+
+        self.assertEqual({}, failures)
+        self.assertEqual([b"camera-2", b"camera-0"], broadcasts)
+
+    async def test_encode_exception_and_none_do_not_block_other_camera(
+        self,
+    ) -> None:
+        frames = {
+            camera_index: np.full((1, 1, 3), camera_index, dtype=np.uint8)
+            for camera_index in range(3)
+        }
+        broadcasts: list[bytes] = []
+
+        def encode(
+            camera_index: int, _frame: np.ndarray, _config: object
+        ) -> bytes | None:
+            if camera_index == 0:
+                raise RuntimeError("camera zero failed")
+            if camera_index == 1:
+                return None
+            return b"camera-two"
+
+        async def broadcast(payload: bytes) -> None:
+            broadcasts.append(payload)
+
+        with patch.object(main, "encode_camera_frame", side_effect=encode):
+            failures = await main.stream_camera_batch(
+                frames,
+                AppConfig().video_stream,
+                broadcast,
+            )
+
+        self.assertEqual(
+            {
+                0: "camera zero failed",
+                1: "JPEG encoder returned no payload",
+            },
+            failures,
+        )
+        self.assertEqual([b"camera-two"], broadcasts)
+
+    async def test_broadcast_failure_propagates_as_a_batch_failure(self) -> None:
+        async def broadcast(_payload: bytes) -> None:
+            raise ConnectionError("client send failed")
+
+        with (
+            patch.object(main, "encode_camera_frame", return_value=b"encoded"),
+            self.assertRaisesRegex(ConnectionError, "client send failed"),
+        ):
+            await main.stream_camera_batch(
+                {0: np.zeros((1, 1, 3), dtype=np.uint8)},
+                AppConfig().video_stream,
+                broadcast,
+            )
 
 
 class MainTests(unittest.TestCase):

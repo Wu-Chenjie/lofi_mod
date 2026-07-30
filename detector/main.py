@@ -7,7 +7,8 @@ import os
 import platform
 import subprocess
 import time
-from contextlib import suppress
+from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack, suppress
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,7 @@ from congyin_detector.behavior import (
 )
 from congyin_detector.camera_manager import CameraManager, CameraStatus
 from congyin_detector.capture import probe_cameras
-from congyin_detector.config import AppConfig, load_config
+from congyin_detector.config import AppConfig, VideoStreamConfig, load_config
 from congyin_detector.inference import (
     InferenceResult,
     VisionInference,
@@ -35,13 +36,48 @@ from congyin_detector.protocol import state_message
 from congyin_detector.recorder import EventRecorder
 from congyin_detector.scheduler import InferenceScheduler
 from congyin_detector.tray import TrayAction, TrayController
-from congyin_detector.video_stream import encode_camera_frame
+from congyin_detector.video_stream import (
+    LatestFrameBuffer,
+    LatestFrameRateLimiter,
+    encode_camera_frame,
+)
 
 
 log = logging.getLogger("congyin")
 PREVIEW_CAMERA_HEIGHT = 300
 PREVIEW_DIAGNOSTIC_HEIGHT = 180
 PREVIEW_MIN_PANEL_WIDTH = 320
+
+
+async def stream_camera_batch(
+    frames: dict[int, np.ndarray],
+    config: VideoStreamConfig,
+    broadcast_binary: Callable[[bytes], Awaitable[None]],
+) -> dict[int, str]:
+    """Encode a read-only frame snapshot concurrently, then broadcast successes."""
+    camera_indexes = list(frames)
+    encoded = await asyncio.gather(
+        *(
+            asyncio.to_thread(
+                encode_camera_frame,
+                camera_index,
+                frames[camera_index],
+                config,
+            )
+            for camera_index in camera_indexes
+        ),
+        return_exceptions=True,
+    )
+    failures: dict[int, str] = {}
+    for camera_index, payload in zip(camera_indexes, encoded, strict=True):
+        if isinstance(payload, BaseException):
+            failures[camera_index] = str(payload)
+            continue
+        if payload is None:
+            failures[camera_index] = "JPEG encoder returned no payload"
+            continue
+        await broadcast_binary(payload)
+    return failures
 
 
 def build_engine(config: AppConfig) -> BehaviorEngine:
@@ -149,7 +185,10 @@ async def run(
     last_sequences: dict[int, int] = {}
     latest_frames: dict[int, np.ndarray] = {}
     last_results: dict[int, InferenceResult] = {}
-    last_streamed: dict[int, float] = {}
+    stream_limiter = LatestFrameRateLimiter(config.video_stream.fps)
+    stream_buffer = LatestFrameBuffer()
+    stream_task: asyncio.Task[dict[int, str]] | None = None
+    last_encode_failure_logged: dict[int, float] = {}
     detector_available = False
     inference_task: asyncio.Task[
         tuple[float, dict[int, InferenceResult], dict[int, int]]
@@ -222,11 +261,23 @@ async def run(
         handle_control,
         server_status,
     )
+
+    async def cancel_streaming() -> None:
+        nonlocal stream_task
+        if stream_task is None:
+            return
+        stream_task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await stream_task
+        stream_task = None
+
     try:
         await manager.start_all()
         log.info("固定摄像头已启动: %s", config.camera.indexes)
         tray.start()
-        async with server:
+        async with AsyncExitStack() as resources:
+            await resources.enter_async_context(server)
+            resources.push_async_callback(cancel_streaming)
             await server.broadcast(state_message("focus", 0))
             while not stop_requested and not preview.exit_requested:
                 now = time.monotonic()
@@ -241,6 +292,27 @@ async def run(
                     else:
                         log.info("已重启摄像头 #%s", camera_index)
                     restart_tasks.pop(camera_index, None)
+
+                if stream_task is not None and stream_task.done():
+                    try:
+                        failures = await stream_task
+                    except Exception:
+                        log.exception("Camera video stream task failed")
+                    else:
+                        failure_now = time.monotonic()
+                        for camera_index, reason in failures.items():
+                            last_logged = last_encode_failure_logged.get(
+                                camera_index, float("-inf")
+                            )
+                            if failure_now - last_logged < 30:
+                                continue
+                            log.warning(
+                                "Camera #%s video frame dropped: %s",
+                                camera_index,
+                                reason,
+                            )
+                            last_encode_failure_logged[camera_index] = failure_now
+                    stream_task = None
 
                 for command in tray.commands.drain():
                     if command.action is TrayAction.SHOW_PREVIEW:
@@ -261,6 +333,9 @@ async def run(
                         last_sequences.pop(camera_index, None)
                         latest_frames.pop(camera_index, None)
                         last_results.pop(camera_index, None)
+                        stream_limiter.forget(camera_index)
+                        stream_buffer.discard(camera_index)
+                        last_encode_failure_logged.pop(camera_index, None)
                         restart_tasks[camera_index] = manager.restart_in_background(
                             camera_index
                         )
@@ -296,6 +371,10 @@ async def run(
                 active_set = set(active_indexes)
                 lost_indexes = previous_active_indexes - active_set
                 if lost_indexes:
+                    for camera_index in lost_indexes:
+                        stream_limiter.forget(camera_index)
+                        stream_buffer.discard(camera_index)
+                        last_encode_failure_logged.pop(camera_index, None)
                     engine.reset_phone_evidence()
                     log.warning(
                         "摄像头画面中断，已清空手机证据窗口: %s",
@@ -310,27 +389,22 @@ async def run(
                     engine.mark_unavailable()
                     log.warning("当前没有可用摄像头画面")
 
-                if config.video_stream.enabled and server.has_clients and new_frames:
-                    stream_jobs = []
+                if config.video_stream.enabled and server.has_clients:
                     for camera_index, frame in new_frames.items():
-                        if now - last_streamed.get(camera_index, float("-inf")) < (
-                            1 / config.video_stream.fps
-                        ):
-                            continue
-                        last_streamed[camera_index] = now
-                        stream_jobs.append(
-                            asyncio.to_thread(
-                                encode_camera_frame,
-                                camera_index,
-                                frame,
-                                config.video_stream,
+                        if camera_index in active_set:
+                            stream_buffer.put(camera_index, frame)
+                    if stream_task is None:
+                        selected = stream_buffer.take_ready(stream_limiter, now)
+                        if selected:
+                            stream_task = asyncio.create_task(
+                                stream_camera_batch(
+                                    selected,
+                                    config.video_stream,
+                                    server.broadcast_binary,
+                                )
                             )
-                        )
-                    if stream_jobs:
-                        payloads = await asyncio.gather(*stream_jobs)
-                        for payload in payloads:
-                            if payload is not None:
-                                await server.broadcast_binary(payload)
+                else:
+                    stream_buffer.clear()
 
                 if inference_task is not None and inference_task.done():
                     try:
