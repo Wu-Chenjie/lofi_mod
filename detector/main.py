@@ -27,6 +27,7 @@ from congyin_detector.inference import (
     InferenceResult,
     VisionInference,
     draw_debug,
+    draw_preview_diagnostics,
 )
 from congyin_detector.notifier import NotificationServer
 from congyin_detector.preview import PreviewController
@@ -81,33 +82,33 @@ def draw_preview_mosaic(
             weak = phone_progress.weak
             metrics += (
                 f" O={overlap.elapsed_sec:.1f}/{overlap.duration_sec:.1f}s"
-                f" {overlap.vote_ratio:.0%}/{overlap.required_vote_ratio:.0%}"
+                f" {overlap.vote_ratio:.1%}/{overlap.required_vote_ratio:.1%}"
                 f" S={strong.elapsed_sec:.1f}/{strong.duration_sec:.1f}s"
-                f" {strong.vote_ratio:.0%}/{strong.required_vote_ratio:.0%}"
+                f" {strong.vote_ratio:.1%}/{strong.required_vote_ratio:.1%}"
                 f" W={weak.elapsed_sec:.1f}/{weak.duration_sec:.1f}s"
-                f" {weak.vote_ratio:.0%}/{weak.required_vote_ratio:.0%}"
+                f" {weak.vote_ratio:.1%}/{weak.required_vote_ratio:.1%}"
             )
             if phone_progress.latched:
                 metrics += " LATCH"
-        panel = draw_debug(result, state, metrics)
+        panel = draw_debug(result, state, "", diagnostics=False)
+        target_height = 300
+        scale = target_height / panel.shape[0]
+        panel = cv2.resize(
+            panel,
+            (max(1, round(panel.shape[1] * scale)), target_height),
+            interpolation=cv2.INTER_AREA,
+        )
+        draw_preview_diagnostics(panel, result, state, metrics)
         cv2.putText(
             panel,
             f"CAMERA {camera_index}",
-            (16, 110),
+            (16, panel.shape[0] - 16),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.7,
+            0.55,
             (80, 255, 255),
             2,
         )
-        target_height = 300
-        scale = target_height / panel.shape[0]
-        panels.append(
-            cv2.resize(
-                panel,
-                (max(1, round(panel.shape[1] * scale)), target_height),
-                interpolation=cv2.INTER_AREA,
-            )
-        )
+        panels.append(panel)
     if not panels:
         return None
     mosaic = cv2.hconcat(panels)

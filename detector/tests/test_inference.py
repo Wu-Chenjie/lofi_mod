@@ -165,7 +165,7 @@ class VisionInferenceTests(unittest.TestCase):
             person_box=None,
             phone_boxes=[],
             keypoints=None,
-            phone_overlap_ratio=0.65,
+            phone_overlap_ratio=0.346,
         )
 
         with patch("congyin_detector.inference.cv2.putText") as put_text:
@@ -173,7 +173,7 @@ class VisionInferenceTests(unittest.TestCase):
 
         rendered = [call.args[1] for call in put_text.call_args_list]
         self.assertIn("phone_overlap=1", rendered[1])
-        self.assertIn("65%", rendered[1])
+        self.assertIn("34.6%", rendered[1])
         self.assertIn("strong=1", rendered[1])
         self.assertIn("weak=0", rendered[1])
         self.assertIn("lying=1", rendered[1])

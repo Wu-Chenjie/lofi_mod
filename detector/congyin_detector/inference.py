@@ -324,7 +324,86 @@ class VisionInference:
         return horizontal > 1 and vertical / horizontal < self.behavior.lying_torso_ratio
 
 
-def draw_debug(result: InferenceResult, state: str, metrics: str = "") -> np.ndarray:
+def _debug_lines(result: InferenceResult, state: str) -> tuple[str, str]:
+    flags = result.observation
+    wrists_visible = result.keypoints is not None and any(
+        VisionInference._valid_point(result.keypoints, index) is not None
+        for index in (9, 10)
+    )
+    first_line = (
+        f"{state.upper()} person={int(flags.person_present)} "
+        f"phone={int(bool(result.phone_boxes))} wrist={int(wrists_visible)} "
+        f"head_down={int(flags.head_down)}"
+    )
+    second_line = (
+        f"phone_overlap={int(flags.phone_body_overlap)} "
+        f"ratio={result.phone_overlap_ratio:.1%} "
+        f"strong={int(flags.phone_strong)} weak={int(flags.phone_weak)} "
+        f"lying={int(flags.lying_pose)}"
+    )
+    return first_line, second_line
+
+
+def draw_preview_diagnostics(
+    frame: np.ndarray, result: InferenceResult, state: str, metrics: str
+) -> None:
+    first_line, second_line = _debug_lines(result, state)
+    state_line, wrist_line = first_line.split(" wrist=", maxsplit=1)
+    overlap_line, behavior_line = second_line.split(" strong=", maxsplit=1)
+    metric_lines = [metrics.split(" O=", maxsplit=1)[0]]
+    window_metrics = metrics[len(metric_lines[0]) :]
+    for prefix in ("O=", "S=", "W="):
+        marker = f" {prefix}"
+        if marker not in window_metrics:
+            continue
+        after_marker = window_metrics.split(marker, maxsplit=1)[1]
+        next_markers = [
+            after_marker.find(f" {next_prefix}")
+            for next_prefix in ("O=", "S=", "W=")
+            if f" {next_prefix}" in after_marker
+        ]
+        end = min(next_markers) if next_markers else len(after_marker)
+        metric_lines.append(f"{prefix}{after_marker[:end]}")
+
+    lines = [
+        state_line,
+        f"wrist={wrist_line}",
+        overlap_line,
+        f"strong={behavior_line}",
+        *metric_lines,
+    ]
+    font_scale = 0.45
+    text_margin = 16
+    line_height = max(
+        cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 1)[0][1]
+        for line in lines
+    ) + 8
+    overlay_bottom = 8 + line_height * len(lines) + 4
+    cv2.rectangle(
+        frame,
+        (8, 8),
+        (frame.shape[1] - 8, min(frame.shape[0] - 8, overlay_bottom)),
+        (0, 0, 0),
+        -1,
+    )
+    for index, line in enumerate(lines):
+        cv2.putText(
+            frame,
+            line,
+            (text_margin, 8 + line_height * (index + 1) - 5),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            font_scale,
+            (255, 255, 255),
+            1,
+        )
+
+
+def draw_debug(
+    result: InferenceResult,
+    state: str,
+    metrics: str = "",
+    diagnostics: bool = True,
+) -> np.ndarray:
     frame = result.frame.copy()
     if result.person_box:
         box = result.person_box
@@ -343,22 +422,9 @@ def draw_debug(result: InferenceResult, state: str, metrics: str = "") -> np.nda
         for x, y, confidence in result.keypoints:
             if confidence >= 0.25:
                 cv2.circle(frame, (int(x), int(y)), 3, (255, 180, 0), -1)
-    flags = result.observation
-    wrists_visible = result.keypoints is not None and any(
-        VisionInference._valid_point(result.keypoints, index) is not None
-        for index in (9, 10)
-    )
-    first_line = (
-        f"{state.upper()} person={int(flags.person_present)} "
-        f"phone={int(bool(result.phone_boxes))} wrist={int(wrists_visible)} "
-        f"head_down={int(flags.head_down)}"
-    )
-    second_line = (
-        f"phone_overlap={int(flags.phone_body_overlap)} "
-        f"ratio={result.phone_overlap_ratio:.0%} "
-        f"strong={int(flags.phone_strong)} weak={int(flags.phone_weak)} "
-        f"lying={int(flags.lying_pose)}"
-    )
+    if not diagnostics:
+        return frame
+    first_line, second_line = _debug_lines(result, state)
     overlay_bottom = 86 if metrics else 64
     cv2.rectangle(
         frame,
