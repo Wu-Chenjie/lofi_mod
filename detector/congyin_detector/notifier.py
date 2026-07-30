@@ -104,9 +104,35 @@ class NotificationServer:
             ),
             return_exceptions=True,
         )
+        failed_clients: list[Any] = []
         for client, result in zip(clients, results, strict=True):
-            if isinstance(result, Exception):
+            if isinstance(result, BaseException):
                 self._clients.discard(client)
+                failed_clients.append(client)
+        if failed_clients:
+            await asyncio.gather(
+                *(self._close_failed_client(client) for client in failed_clients)
+            )
+
+    async def _close_failed_client(self, client: Any) -> None:
+        try:
+            await asyncio.wait_for(
+                client.close(code=1011, reason="send failed"),
+                timeout=self.send_timeout_sec,
+            )
+        except asyncio.CancelledError:
+            self._abort_client_transport(client)
+            raise
+        except Exception:
+            self._abort_client_transport(client)
+
+    @staticmethod
+    def _abort_client_transport(client: Any) -> None:
+        transport = getattr(client, "transport", None)
+        abort = getattr(transport, "abort", None)
+        if callable(abort):
+            with suppress(Exception):
+                abort()
 
     @property
     def has_clients(self) -> bool:
