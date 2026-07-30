@@ -352,6 +352,9 @@ def draw_preview_diagnostics(
     overlap_line, behavior_line = second_line.split(" strong=", maxsplit=1)
     metric_lines = [metrics.split(" O=", maxsplit=1)[0]]
     window_metrics = metrics[len(metric_lines[0]) :]
+    if window_metrics.endswith(" LATCH"):
+        metric_lines[0] += " LATCH"
+        window_metrics = window_metrics.removesuffix(" LATCH")
     for prefix in ("O=", "S=", "W="):
         marker = f" {prefix}"
         if marker not in window_metrics:
@@ -378,14 +381,6 @@ def draw_preview_diagnostics(
         cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 1)[0][1]
         for line in lines
     ) + 8
-    overlay_bottom = 8 + line_height * len(lines) + 4
-    cv2.rectangle(
-        frame,
-        (8, 8),
-        (frame.shape[1] - 8, min(frame.shape[0] - 8, overlay_bottom)),
-        (0, 0, 0),
-        -1,
-    )
     for index, line in enumerate(lines):
         cv2.putText(
             frame,

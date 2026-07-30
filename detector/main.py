@@ -39,6 +39,9 @@ from congyin_detector.video_stream import encode_camera_frame
 
 
 log = logging.getLogger("congyin")
+PREVIEW_CAMERA_HEIGHT = 300
+PREVIEW_DIAGNOSTIC_HEIGHT = 180
+PREVIEW_MIN_PANEL_WIDTH = 320
 
 
 def build_engine(config: AppConfig) -> BehaviorEngine:
@@ -91,24 +94,34 @@ def draw_preview_mosaic(
             if phone_progress.latched:
                 metrics += " LATCH"
         panel = draw_debug(result, state, "", diagnostics=False)
-        target_height = 300
-        scale = target_height / panel.shape[0]
-        panel = cv2.resize(
+        scale = PREVIEW_CAMERA_HEIGHT / panel.shape[0]
+        camera_panel = cv2.resize(
             panel,
-            (max(1, round(panel.shape[1] * scale)), target_height),
+            (max(1, round(panel.shape[1] * scale)), PREVIEW_CAMERA_HEIGHT),
             interpolation=cv2.INTER_AREA,
         )
-        draw_preview_diagnostics(panel, result, state, metrics)
+        panel_width = max(camera_panel.shape[1], PREVIEW_MIN_PANEL_WIDTH)
+        if camera_panel.shape[1] < panel_width:
+            centered_camera = np.zeros(
+                (PREVIEW_CAMERA_HEIGHT, panel_width, 3), dtype=camera_panel.dtype
+            )
+            left = (panel_width - camera_panel.shape[1]) // 2
+            centered_camera[:, left : left + camera_panel.shape[1]] = camera_panel
+            camera_panel = centered_camera
+        diagnostics = np.zeros(
+            (PREVIEW_DIAGNOSTIC_HEIGHT, panel_width, 3), dtype=camera_panel.dtype
+        )
+        draw_preview_diagnostics(diagnostics, result, state, metrics)
         cv2.putText(
-            panel,
+            diagnostics,
             f"CAMERA {camera_index}",
-            (16, panel.shape[0] - 16),
+            (16, diagnostics.shape[0] - 12),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.55,
             (80, 255, 255),
             2,
         )
-        panels.append(panel)
+        panels.append(cv2.vconcat([camera_panel, diagnostics]))
     if not panels:
         return None
     mosaic = cv2.hconcat(panels)
