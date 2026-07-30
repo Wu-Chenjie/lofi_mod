@@ -29,6 +29,7 @@ def merge_observations(observations: list[Observation], timestamp: float) -> Obs
 
     phone_strong = any(strong_for(item) for item in observations)
     phone_weak = any(item.phone_weak for item in observations)
+    phone_body_overlap = any(item.phone_body_overlap for item in observations)
     lying_hit = any(observation.lying_pose for observation in observations)
     relevant_confidences = [
         observation.confidence
@@ -36,6 +37,7 @@ def merge_observations(observations: list[Observation], timestamp: float) -> Obs
         if observation.person_present
         or strong_for(observation)
         or observation.phone_weak
+        or observation.phone_body_overlap
         or observation.lying_pose
     ]
     return Observation(
@@ -50,6 +52,7 @@ def merge_observations(observations: list[Observation], timestamp: float) -> Obs
         phone_weak=phone_weak,
         lying_pose=lying_hit,
         confidence=max(relevant_confidences, default=0.0),
+        phone_body_overlap=phone_body_overlap,
     )
 
 
@@ -128,41 +131,55 @@ class PhoneWindowProgress:
 
 @dataclass(frozen=True, slots=True)
 class PhoneRuleProgress:
+    overlap: PhoneWindowProgress
     strong: PhoneWindowProgress
     weak: PhoneWindowProgress
     latched: bool
 
 
 class PhoneTemporalRule:
-    """强弱两套时间窗共享一次 phone 锁存与冷却。"""
+    """Three phone evidence windows share one latch and cooldown."""
 
     MAX_SAMPLE_GAP_SEC = 5.0
 
     def __init__(
         self,
+        overlap_duration_sec: float,
+        overlap_vote_ratio: float,
         strong_duration_sec: float,
         strong_vote_ratio: float,
         weak_duration_sec: float,
         weak_vote_ratio: float,
         cooldown_sec: float,
     ) -> None:
+        self.overlap_duration_sec = overlap_duration_sec
+        self.overlap_vote_ratio = overlap_vote_ratio
         self.strong_duration_sec = strong_duration_sec
         self.strong_vote_ratio = strong_vote_ratio
         self.weak_duration_sec = weak_duration_sec
         self.weak_vote_ratio = weak_vote_ratio
         self.cooldown_sec = cooldown_sec
+        self._overlap_samples: deque[tuple[float, bool, float]] = deque()
         self._strong_samples: deque[tuple[float, bool, float]] = deque()
         self._weak_samples: deque[tuple[float, bool, float]] = deque()
+        self._negative_streak = 0
         self._latched = False
         self._last_emitted = float("-inf")
 
     def reset(self) -> None:
+        self._overlap_samples.clear()
         self._strong_samples.clear()
         self._weak_samples.clear()
+        self._negative_streak = 0
         self._latched = False
 
     def progress(self) -> PhoneRuleProgress:
         return PhoneRuleProgress(
+            overlap=self._progress_for(
+                self._overlap_samples,
+                self.overlap_duration_sec,
+                self.overlap_vote_ratio,
+            ),
             strong=self._progress_for(
                 self._strong_samples,
                 self.strong_duration_sec,
@@ -177,33 +194,56 @@ class PhoneTemporalRule:
         )
 
     def update(
-        self, now: float, strong: bool, weak: bool, confidence: float
+        self,
+        now: float,
+        overlap: bool,
+        strong: bool,
+        weak: bool,
+        confidence: float,
     ) -> EventMessage | None:
-        if self._weak_samples:
-            gap = now - self._weak_samples[-1][0]
+        if self._overlap_samples:
+            gap = now - self._overlap_samples[-1][0]
             if gap < 0 or gap > self.MAX_SAMPLE_GAP_SEC:
                 self.reset()
 
         combined = strong or weak
+        self._overlap_samples.append((now, overlap, confidence))
         self._strong_samples.append((now, strong, confidence))
         self._weak_samples.append((now, combined, confidence))
+        self._prune(self._overlap_samples, now - self.overlap_duration_sec)
         self._prune(self._strong_samples, now - self.strong_duration_sec)
         self._prune(self._weak_samples, now - self.weak_duration_sec)
 
-        recent = list(self._weak_samples)[-3:]
-        if len(recent) == 3 and all(not sample[1] for sample in recent):
+        if overlap or strong or weak:
+            self._negative_streak = 0
+        else:
+            self._negative_streak += 1
+        if self._negative_streak >= 3:
+            self._overlap_samples.clear()
+            self._strong_samples.clear()
+            self._weak_samples.clear()
+            self._negative_streak = 0
             self._latched = False
+            return None
 
         if self._latched or now - self._last_emitted < self.cooldown_sec:
             return None
 
         matched = self._window_hits(
-            self._strong_samples,
-            self.strong_duration_sec,
-            self.strong_vote_ratio,
-            strong,
+            self._overlap_samples,
+            self.overlap_duration_sec,
+            self.overlap_vote_ratio,
+            overlap,
         )
-        duration = self.strong_duration_sec
+        duration = self.overlap_duration_sec
+        if matched is None:
+            matched = self._window_hits(
+                self._strong_samples,
+                self.strong_duration_sec,
+                self.strong_vote_ratio,
+                strong,
+            )
+            duration = self.strong_duration_sec
         if matched is None:
             matched = self._window_hits(
                 self._weak_samples,
@@ -291,14 +331,18 @@ class BehaviorEngine:
         focus_sec: float = 3000,
         rest_sec: float = 600,
         pause_during_rest: bool = True,
+        phone_overlap_sec: float = 2,
+        phone_overlap_vote_ratio: float = 0.8,
     ) -> None:
         self.enabled = set(enabled)
         self._phone_rule = PhoneTemporalRule(
-            phone_sec,
-            phone_strong_vote_ratio,
-            phone_weak_sec,
-            phone_weak_vote_ratio,
-            cooldown_sec,
+            overlap_duration_sec=phone_overlap_sec,
+            overlap_vote_ratio=phone_overlap_vote_ratio,
+            strong_duration_sec=phone_sec,
+            strong_vote_ratio=phone_strong_vote_ratio,
+            weak_duration_sec=phone_weak_sec,
+            weak_vote_ratio=phone_weak_vote_ratio,
+            cooldown_sec=cooldown_sec,
         )
         self._rules = {
             name: TemporalRule(BehaviorRule(name, duration, vote_ratio, cooldown_sec))
@@ -345,23 +389,19 @@ class BehaviorEngine:
 
     def apply_thresholds(self, thresholds: dict[str, float]) -> dict[str, float]:
         applied: dict[str, float] = {}
+        phone_duration_attributes = {
+            "phone_overlap_sec": "overlap_duration_sec",
+            "phone_sec": "strong_duration_sec",
+            "phone_weak_sec": "weak_duration_sec",
+        }
         for key, value in thresholds.items():
-            if key in {"phone_sec", "phone_weak_sec"} and value > 0:
-                self._phone_rule = PhoneTemporalRule(
-                    strong_duration_sec=(
-                        float(value)
-                        if key == "phone_sec"
-                        else self._phone_rule.strong_duration_sec
-                    ),
-                    strong_vote_ratio=self._phone_rule.strong_vote_ratio,
-                    weak_duration_sec=(
-                        float(value)
-                        if key == "phone_weak_sec"
-                        else self._phone_rule.weak_duration_sec
-                    ),
-                    weak_vote_ratio=self._phone_rule.weak_vote_ratio,
-                    cooldown_sec=self._phone_rule.cooldown_sec,
+            if key in phone_duration_attributes and value > 0:
+                setattr(
+                    self._phone_rule,
+                    phone_duration_attributes[key],
+                    float(value),
                 )
+                self._phone_rule.reset()
                 applied[key] = float(value)
                 continue
             if key == "sit_too_long_sec" and value > 0:
@@ -413,6 +453,7 @@ class BehaviorEngine:
             and not (
                 observation.phone_strong
                 or observation.phone_weak
+                or observation.phone_body_overlap
                 or (observation.phone_near_hand and observation.head_down)
             )
             and not observation.lying_pose
@@ -473,6 +514,7 @@ class BehaviorEngine:
         phone_strong = observation.phone_strong or (
             observation.phone_near_hand and observation.head_down
         )
+        phone_overlap = observation.person_present and observation.phone_body_overlap
         phone_strong = observation.person_present and phone_strong
         phone_weak = observation.person_present and observation.phone_weak
         conditions = {
@@ -486,7 +528,11 @@ class BehaviorEngine:
             self._phone_rule.reset()
         else:
             phone_event = self._phone_rule.update(
-                now, phone_strong, phone_weak, observation.confidence
+                now,
+                phone_overlap,
+                phone_strong,
+                phone_weak,
+                observation.confidence,
             )
             if phone_event and "phone" in self.enabled:
                 events.append(phone_event)
