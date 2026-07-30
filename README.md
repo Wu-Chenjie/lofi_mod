@@ -56,7 +56,7 @@ cd 路径\lofi_mod
 # 无预览窗口：.\scripts\run_detector.ps1 -NoPreview
 ```
 
-首次启动会由 Ultralytics 下载 `yolo11s.pt` 和 `yolov8n-pose.pt`。Detect 使用 832 输入和 0.20 置信度，Pose 使用 640 输入和 0.35 置信度；CUDA 自动使用 FP16，CPU 使用 FP32。两路画面默认按每路 5 Hz 调度。
+首次启动会由 Ultralytics 下载 `yolo11s.pt` 和 `yolov8n-pose.pt`。Detect 使用 832 输入和 0.20 置信度，Pose 使用 640 输入和 0.35 置信度；CUDA 自动使用 FP16，CPU 使用 FP32。摄像头采集配置保持每路 30 FPS，Detect/Pose 推理仍按每路 5 Hz 独立调度。
 
 `camera.indexes` 默认固定为 0 和 1，启动时错开 1.5 秒。运行中不会周期扫描 0…9；`--list-cameras` 只用于手工发现序号。断开的设备会独立重连，不会阻塞另一画面：
 
@@ -86,7 +86,7 @@ camera:
 | `behavior.cooldown_sec` | 60 秒 | 重复提醒冷却 |
 | `pomodoro.focus_minutes` | 50 分钟 | 专注阶段长度 |
 | `pomodoro.rest_minutes` | 10 分钟 | 休息阶段长度 |
-| `video_stream.fps` | 5 fps | 游戏内视频通话画面帧率 |
+| `video_stream.fps` | 24 fps | 每路游戏内视频通话画面的目标帧率 |
 | `video_stream.max_width` | 640 px | 每路推送画面的最大宽度 |
 | `video_stream.jpeg_quality` | 72 | JPEG 清晰度和带宽平衡 |
 
@@ -114,7 +114,9 @@ BepInEx/plugins/CongyinReminder/audio/
 
 默认文件名是 `phone.ogg`、`lying.ogg`、`away.ogg`、`sit_too_long.ogg`，也可在配置中指定绝对路径。未提供音频时会使用内置双音提示，并继续显示文字提醒。
 
-`[视频通话]` 中可调整 `Enabled`、`CameraHeight` 和 `Mirror`。按住每个窗口顶部的 `LIVE · CAMERA` 标题栏即可独立拖动。F8 测试提醒和 F9 布局重置默认不轮询；只有显式设置 `[调试] EnableHotkeys = true` 后才启用。
+`[视频通话]` 中可调整 `Enabled`、`CameraHeight` 和 `Mirror`。这些可交互摄像头窗口是游戏内 overlay，不会创建或要求打开桌面摄像头预览；检测端的桌面预览仍由托盘独立控制。
+
+按住每个窗口顶部的 `LIVE · CAMERA` 标题栏可独立拖动，拖动可见的右下角手柄可独立缩放。完整窗口始终保持 16:9，屏幕足够大时视频内容高度不会小于 100 px，位置和尺寸都会限制在屏幕内。Camera 0/1 分别保存各自的位置和尺寸，状态只在本次游戏会话内有效，不写入配置文件。标题例如 `● LIVE · CAMERA 0 · 23.7 FPS`；该数值是此路成功解码 JPEG 的实测接收率，不是硬编码的 24.0。F8 测试提醒和 F9 布局重置默认不轮询；只有显式设置 `[调试] EnableHotkeys = true` 后才启用。F9 重置会同时清除每路窗口的位置和尺寸覆盖，恢复自动布局。
 
 ## 3. 聪音原生点击反馈
 
@@ -132,7 +134,9 @@ BepInEx/plugins/CongyinReminder/audio/
 
 心跳包含 `camera_ready`；摄像头断开、读取超时或重连期间，Mod 会显示“检测离线”，不会只因 WebSocket 进程仍存活而误报在线。
 
-视频帧复用同一 WebSocket 的二进制消息，不另开端口。每帧由 15 字节小端头部（`CGRF`、版本、摄像头序号、毫秒时间戳）和 JPEG 数据组成；默认缩放到 640px、5fps，只在有客户端连接时编码。
+视频帧复用同一 WebSocket 的二进制消息，不另开端口。每帧由 15 字节小端头部（`CGRF`、版本、摄像头序号、毫秒时间戳）和 JPEG 数据组成；默认每路最大宽度 640 px、JPEG 质量 72、目标 24 FPS，只在有客户端连接时编码。
+
+检测端为每路摄像头只保留一张待发的最新帧，Mod 也只保留每路待显示的最新帧；编码或传输暂时变慢时会丢弃旧帧，不会排队追帧或累积历史延迟。WebSocket 对发送超时或失败的慢客户端会单独移除，避免它持续拖住其他客户端。如果双路视频的 CPU 或带宽开销过高，只将 `video_stream.fps` 降为 15 或 5；保持 `model.target_fps` 为 5，不要为补偿视频帧率而提高推理频率。
 
 可用 `detector/test_ws_control.py phone` 验证 WS 控制链路。若需要游戏内 F8 假事件，先临时启用 `[调试] EnableHotkeys`，验收后恢复为 `false`。
 
