@@ -1,6 +1,12 @@
+import inspect
 import unittest
 
-from congyin_detector.tray import TrayAction, TrayCommand, TrayCommandQueue
+from congyin_detector.tray import (
+    TrayAction,
+    TrayCommand,
+    TrayCommandQueue,
+    TrayController,
+)
 
 
 class TrayCommandQueueTests(unittest.TestCase):
@@ -17,6 +23,20 @@ class TrayCommandQueueTests(unittest.TestCase):
         queue.request(TrayCommand(TrayAction.EXIT))
         self.assertEqual(2, len(queue.drain()))
         self.assertEqual([], queue.drain())
+
+
+class TrayControllerTests(unittest.TestCase):
+    def test_restart_callback_has_pystray_compatible_signature(self) -> None:
+        controller = TrayController([0, 1])
+
+        callback = controller._restart_camera_action(1)
+
+        self.assertEqual(2, len(inspect.signature(callback).parameters))
+        callback(object(), object())
+        self.assertEqual(
+            [TrayCommand(TrayAction.RESTART_CAMERA, camera_index=1)],
+            controller.commands.drain(),
+        )
 
 
 if __name__ == "__main__":
