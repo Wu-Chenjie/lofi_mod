@@ -24,6 +24,10 @@ class Observation:
     lying_confidence: float | None = None
 
 
+def _confidence_or_fallback(value: float | None, fallback: float) -> float:
+    return fallback if value is None else value
+
+
 def merge_observations(observations: list[Observation], timestamp: float) -> Observation:
     """合并同一时刻的多摄像头观察；组合行为必须在同一路画面内成立。"""
     if not observations:
@@ -40,7 +44,10 @@ def merge_observations(observations: list[Observation], timestamp: float) -> Obs
     lying_hit = any(observation.lying_pose for observation in observations)
     phone_overlap_confidence = max(
         (
-            observation.confidence
+            _confidence_or_fallback(
+                observation.phone_overlap_confidence,
+                observation.confidence,
+            )
             for observation in observations
             if observation.phone_body_overlap
         ),
@@ -48,7 +55,10 @@ def merge_observations(observations: list[Observation], timestamp: float) -> Obs
     )
     phone_strong_confidence = max(
         (
-            observation.confidence
+            _confidence_or_fallback(
+                observation.phone_strong_confidence,
+                observation.confidence,
+            )
             for observation in observations
             if strong_for(observation)
         ),
@@ -56,7 +66,10 @@ def merge_observations(observations: list[Observation], timestamp: float) -> Obs
     )
     phone_weak_confidence = max(
         (
-            observation.confidence
+            _confidence_or_fallback(
+                observation.phone_weak_confidence,
+                observation.confidence,
+            )
             for observation in observations
             if observation.phone_weak
         ),
@@ -64,7 +77,10 @@ def merge_observations(observations: list[Observation], timestamp: float) -> Obs
     )
     lying_confidence = max(
         (
-            observation.confidence
+            _confidence_or_fallback(
+                observation.lying_confidence,
+                observation.confidence,
+            )
             for observation in observations
             if observation.lying_pose
         ),
@@ -566,25 +582,21 @@ class BehaviorEngine:
         phone_overlap = observation.person_present and observation.phone_body_overlap
         phone_strong = observation.person_present and phone_strong
         phone_weak = observation.person_present and observation.phone_weak
-        phone_overlap_confidence = (
-            observation.phone_overlap_confidence
-            if observation.phone_overlap_confidence is not None
-            else observation.confidence
+        phone_overlap_confidence = _confidence_or_fallback(
+            observation.phone_overlap_confidence,
+            observation.confidence,
         )
-        phone_strong_confidence = (
-            observation.phone_strong_confidence
-            if observation.phone_strong_confidence is not None
-            else observation.confidence
+        phone_strong_confidence = _confidence_or_fallback(
+            observation.phone_strong_confidence,
+            observation.confidence,
         )
-        phone_weak_confidence = (
-            observation.phone_weak_confidence
-            if observation.phone_weak_confidence is not None
-            else observation.confidence
+        phone_weak_confidence = _confidence_or_fallback(
+            observation.phone_weak_confidence,
+            observation.confidence,
         )
-        lying_confidence = (
-            observation.lying_confidence
-            if observation.lying_confidence is not None
-            else observation.confidence
+        lying_confidence = _confidence_or_fallback(
+            observation.lying_confidence,
+            observation.confidence,
         )
         conditions = {
             "lying": observation.person_present and observation.lying_pose,

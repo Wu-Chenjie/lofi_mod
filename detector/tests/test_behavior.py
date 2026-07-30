@@ -466,6 +466,40 @@ class BehaviorEngineTests(unittest.TestCase):
         self.assertTrue(merged.phone_body_overlap)
         self.assertEqual(0.99, merged.confidence)
 
+    def test_camera_merge_preserves_explicit_zero_channel_confidence(self) -> None:
+        merged = merge_observations(
+            [
+                obs(
+                    4,
+                    phone_body_overlap=True,
+                    confidence=0.9,
+                    phone_overlap_confidence=0.0,
+                )
+            ],
+            4,
+        )
+
+        self.assertEqual(0.9, merged.confidence)
+        self.assertEqual(0.0, merged.phone_overlap_confidence)
+
+    def test_camera_remerge_preserves_prior_channel_confidence(self) -> None:
+        first = merge_observations(
+            [
+                obs(5, phone_body_overlap=True, confidence=0.2),
+                obs(5, confidence=0.99),
+            ],
+            5,
+        )
+        second = merge_observations(
+            [first, obs(5, confidence=0.95)],
+            5,
+        )
+
+        self.assertEqual(0.2, first.phone_overlap_confidence)
+        self.assertEqual(0.99, first.confidence)
+        self.assertEqual(0.2, second.phone_overlap_confidence)
+        self.assertEqual(0.99, second.confidence)
+
     def test_phone_requires_phone_hand_and_head(self) -> None:
         engine = self.make_engine()
         emitted = []
