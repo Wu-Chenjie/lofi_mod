@@ -49,6 +49,8 @@ def build_engine(config: AppConfig) -> BehaviorEngine:
         phone_strong_vote_ratio=behavior.phone_strong_vote_ratio,
         phone_weak_sec=behavior.phone_weak_sec,
         phone_weak_vote_ratio=behavior.phone_weak_vote_ratio,
+        phone_overlap_sec=behavior.phone_overlap_sec,
+        phone_overlap_vote_ratio=behavior.phone_overlap_vote_ratio,
         lying_sec=behavior.lying_sec,
         away_sec=behavior.away_sec,
         sit_too_long_sec=behavior.sit_too_long_sec,
@@ -74,9 +76,12 @@ def draw_preview_mosaic(
         age = status.frame_age_sec if status is not None else 0.0
         metrics = f"age={age:.1f}s model={model_fps:.1f}fps"
         if phone_progress is not None:
+            overlap = phone_progress.overlap
             strong = phone_progress.strong
             weak = phone_progress.weak
             metrics += (
+                f" O={overlap.elapsed_sec:.1f}/{overlap.duration_sec:.1f}s"
+                f" {overlap.vote_ratio:.0%}/{overlap.required_vote_ratio:.0%}"
                 f" S={strong.elapsed_sec:.1f}/{strong.duration_sec:.1f}s"
                 f" {strong.vote_ratio:.0%}/{strong.required_vote_ratio:.0%}"
                 f" W={weak.elapsed_sec:.1f}/{weak.duration_sec:.1f}s"

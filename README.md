@@ -76,6 +76,10 @@ camera:
 | `behavior.phone_strong_vote_ratio` | 0.70 | 强证据窗口命中比例 |
 | `behavior.phone_weak_sec` | 18 秒 | 弱证据稳健窗口 |
 | `behavior.phone_weak_vote_ratio` | 0.80 | 弱证据窗口命中比例 |
+| `behavior.phone_overlap_sec` | 2 秒 | 手机框重叠快速窗口 |
+| `behavior.phone_overlap_vote_ratio` | 0.80 | 重叠窗口命中比例 |
+| `behavior.phone_overlap_area_ratio` | 0.35 | 手机框落在主体内的最小面积比例 |
+| `behavior.phone_overlap_upper_body_ratio` | 0.80 | 手机中心可位于主体顶部的最大高度比例 |
 | `behavior.lying_sec` | 20 秒 | 趴桌持续多久提醒 |
 | `behavior.away_sec` | 300 秒 | 离席多久提醒 |
 | `model.target_fps` | 5 fps | 每路推理目标频率 |
@@ -86,7 +90,7 @@ camera:
 | `video_stream.max_width` | 640 px | 每路推送画面的最大宽度 |
 | `video_stream.jpeg_quality` | 72 | JPEG 清晰度和带宽平衡 |
 
-强证据要求手机属于主体、靠近有效手腕并且检测到低头；弱证据覆盖手腕或头部关键点不可靠时，手机持续位于主体上半身/脸部附近的情况。证据必须在单路画面内成立，桌面上与主体无关的手机不会跨镜头拼成命中。预览会显示 `person/phone/wrist/head_down/strong/weak/lying`、画面年龄、模型频率，以及强弱窗口的累计秒数、当前/要求投票比例和锁存状态。录制默认关闭；启用后事件前后短片写入 `detector/clips`。
+手机重叠快速通道默认 2 秒、80% 投票：手机框至少 35% 落在主人体内，且手机中心位于主体顶部 80% 的区域；它不依赖 Pose 关键点。原有强证据 10 秒窗口和弱证据 18 秒窗口保持不变；三个通道共享同一个锁存状态和 60 秒冷却。强证据要求手机属于主体、靠近有效手腕并且检测到低头；弱证据覆盖手腕或头部关键点不可靠时，手机持续位于主体上半身/脸部附近的情况。证据必须在单路画面内成立，桌面上与主体无关的手机不会跨镜头拼成命中。预览会显示 `person/phone/wrist/head_down`、`phone_overlap`、重叠比例、`strong/weak/lying`、画面年龄、模型频率，以及 `O/S/W` 三个窗口的累计秒数、当前/要求投票比例和锁存状态。录制默认关闭；启用后事件前后短片写入 `detector/clips`。
 
 ## 2. 安装 Mod
 

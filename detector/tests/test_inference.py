@@ -1,13 +1,19 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 import torch
 
 from congyin_detector.config import BehaviorConfig, ModelConfig
 from congyin_detector.behavior import Observation
-from congyin_detector.inference import Box, VisionInference, phone_body_overlap
+from congyin_detector.inference import (
+    Box,
+    InferenceResult,
+    VisionInference,
+    draw_debug,
+    phone_body_overlap,
+)
 
 
 def person_box() -> Box:
@@ -144,6 +150,33 @@ class VisionInferenceTests(unittest.TestCase):
         self.assertFalse(result.observation.phone_strong)
         self.assertFalse(result.observation.phone_weak)
         self.assertAlmostEqual(0.82, result.observation.confidence)
+
+    def test_draw_debug_reports_phone_overlap_ratio_and_existing_flags(self) -> None:
+        result = InferenceResult(
+            observation=Observation(
+                timestamp=1.0,
+                person_present=True,
+                phone_body_overlap=True,
+                phone_strong=True,
+                phone_weak=False,
+                lying_pose=True,
+            ),
+            frame=np.zeros((120, 320, 3), dtype=np.uint8),
+            person_box=None,
+            phone_boxes=[],
+            keypoints=None,
+            phone_overlap_ratio=0.65,
+        )
+
+        with patch("congyin_detector.inference.cv2.putText") as put_text:
+            draw_debug(result, "focus")
+
+        rendered = [call.args[1] for call in put_text.call_args_list]
+        self.assertIn("phone_overlap=1", rendered[1])
+        self.assertIn("65%", rendered[1])
+        self.assertIn("strong=1", rendered[1])
+        self.assertIn("weak=0", rendered[1])
+        self.assertIn("lying=1", rendered[1])
 
     def test_two_frames_use_one_detect_and_one_pose_predict_call(self) -> None:
         self.vision.config = ModelConfig(device="cpu")

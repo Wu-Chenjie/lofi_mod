@@ -354,6 +354,8 @@ def draw_debug(result: InferenceResult, state: str, metrics: str = "") -> np.nda
         f"head_down={int(flags.head_down)}"
     )
     second_line = (
+        f"phone_overlap={int(flags.phone_body_overlap)} "
+        f"ratio={result.phone_overlap_ratio:.0%} "
         f"strong={int(flags.phone_strong)} weak={int(flags.phone_weak)} "
         f"lying={int(flags.lying_pose)}"
     )
@@ -389,7 +391,7 @@ def draw_debug(result: InferenceResult, state: str, metrics: str = "") -> np.nda
             metrics,
             (16, 78),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.48,
+            0.40,
             (210, 230, 255),
             1,
         )
