@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 from collections.abc import Callable
 from contextlib import suppress
 from typing import Any
@@ -25,12 +26,16 @@ class NotificationServer:
         heartbeat_sec: float,
         control_handler: ControlHandler,
         status_provider: StatusProvider | None = None,
+        send_timeout_sec: float = 1.0,
     ) -> None:
+        if not math.isfinite(send_timeout_sec) or send_timeout_sec <= 0:
+            raise ValueError("send_timeout_sec must be finite and greater than zero")
         self.host = host
         self.port = port
         self.heartbeat_sec = heartbeat_sec
         self.control_handler = control_handler
         self.status_provider = status_provider
+        self.send_timeout_sec = send_timeout_sec
         self._clients: set[Any] = set()
         self._heartbeat_task: asyncio.Task[None] | None = None
 
@@ -79,25 +84,27 @@ class NotificationServer:
             log.info("客户端断开，当前 %s 个客户端", len(self._clients))
 
     async def broadcast(self, message: dict[str, Any]) -> None:
-        if not self._clients:
-            return
         payload = json.dumps(message, ensure_ascii=False, separators=(",", ":"))
-        clients = list(self._clients)
-        results = await asyncio.gather(
-            *(client.send(payload) for client in clients), return_exceptions=True
-        )
-        for client, result in zip(clients, results):
-            if isinstance(result, Exception):
-                self._clients.discard(client)
+        await self._broadcast_payload(payload)
 
     async def broadcast_binary(self, payload: bytes) -> None:
+        await self._broadcast_payload(payload)
+
+    async def _broadcast_payload(self, payload: str | bytes) -> None:
         if not self._clients:
             return
         clients = list(self._clients)
         results = await asyncio.gather(
-            *(client.send(payload) for client in clients), return_exceptions=True
+            *(
+                asyncio.wait_for(
+                    client.send(payload),
+                    timeout=self.send_timeout_sec,
+                )
+                for client in clients
+            ),
+            return_exceptions=True,
         )
-        for client, result in zip(clients, results):
+        for client, result in zip(clients, results, strict=True):
             if isinstance(result, Exception):
                 self._clients.discard(client)
 

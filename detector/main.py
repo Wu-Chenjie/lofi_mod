@@ -49,6 +49,38 @@ PREVIEW_DIAGNOSTIC_HEIGHT = 180
 PREVIEW_MIN_PANEL_WIDTH = 320
 
 
+class StreamTaskFailureLogLimiter:
+    def __init__(self, interval_sec: float = 30.0) -> None:
+        self.interval_sec = interval_sec
+        self._last_logged_at = float("-inf")
+
+    def failed(self, now: float) -> bool:
+        if now - self._last_logged_at < self.interval_sec:
+            return False
+        self._last_logged_at = now
+        return True
+
+    def succeeded(self) -> None:
+        self._last_logged_at = float("-inf")
+
+
+def main_loop_sleep_seconds(
+    *,
+    has_new_frames: bool,
+    video_stream_enabled: bool,
+    has_stream_clients: bool,
+    has_active_cameras: bool,
+    has_pending_stream_work: bool,
+) -> float:
+    if has_new_frames or (
+        video_stream_enabled
+        and has_stream_clients
+        and (has_active_cameras or has_pending_stream_work)
+    ):
+        return 0.01
+    return 0.05
+
+
 async def stream_camera_batch(
     frames: dict[int, np.ndarray],
     config: VideoStreamConfig,
@@ -69,6 +101,7 @@ async def stream_camera_batch(
         return_exceptions=True,
     )
     failures: dict[int, str] = {}
+    first_broadcast_failure: Exception | None = None
     for camera_index, payload in zip(camera_indexes, encoded, strict=True):
         if isinstance(payload, BaseException):
             failures[camera_index] = str(payload)
@@ -76,7 +109,13 @@ async def stream_camera_batch(
         if payload is None:
             failures[camera_index] = "JPEG encoder returned no payload"
             continue
-        await broadcast_binary(payload)
+        try:
+            await broadcast_binary(payload)
+        except Exception as exc:
+            if first_broadcast_failure is None:
+                first_broadcast_failure = exc
+    if first_broadcast_failure is not None:
+        raise first_broadcast_failure
     return failures
 
 
@@ -188,6 +227,7 @@ async def run(
     stream_limiter = LatestFrameRateLimiter(config.video_stream.fps)
     stream_buffer = LatestFrameBuffer()
     stream_task: asyncio.Task[dict[int, str]] | None = None
+    stream_task_failure_logs = StreamTaskFailureLogLimiter()
     last_encode_failure_logged: dict[int, float] = {}
     detector_available = False
     inference_task: asyncio.Task[
@@ -297,8 +337,10 @@ async def run(
                     try:
                         failures = await stream_task
                     except Exception:
-                        log.exception("Camera video stream task failed")
+                        if stream_task_failure_logs.failed(time.monotonic()):
+                            log.exception("Camera video stream task failed")
                     else:
+                        stream_task_failure_logs.succeeded()
                         failure_now = time.monotonic()
                         for camera_index, reason in failures.items():
                             last_logged = last_encode_failure_logged.get(
@@ -499,7 +541,15 @@ async def run(
                     )
                     if shown is not None:
                         preview.render(shown)
-                await asyncio.sleep(0.01 if new_frames else 0.05)
+                await asyncio.sleep(
+                    main_loop_sleep_seconds(
+                        has_new_frames=bool(new_frames),
+                        video_stream_enabled=config.video_stream.enabled,
+                        has_stream_clients=server.has_clients,
+                        has_active_cameras=bool(active_indexes),
+                        has_pending_stream_work=stream_task is not None,
+                    )
+                )
     finally:
         if inference_task is not None:
             inference_task.cancel()

@@ -13,6 +13,77 @@ from congyin_detector.behavior import (
 )
 from congyin_detector.config import AppConfig, BehaviorConfig
 from congyin_detector.inference import InferenceResult
+from congyin_detector.video_stream import LatestFrameBuffer, LatestFrameRateLimiter
+
+
+class MainLoopSleepTests(unittest.TestCase):
+    def test_active_stream_sustains_twenty_four_fps_for_ten_seconds(self) -> None:
+        limiter = LatestFrameRateLimiter(24)
+        buffer = LatestFrameBuffer()
+        frame = np.zeros((1, 1, 3), dtype=np.uint8)
+        now = 0.0
+        next_frame_at = 0.0
+        selected_frames = 0
+
+        while now <= 10.0 + 1e-9:
+            has_new_frames = False
+            while next_frame_at <= now + 1e-9:
+                buffer.put(0, frame)
+                next_frame_at += 1 / 30
+                has_new_frames = True
+            selected_frames += len(buffer.take_ready(limiter, now))
+            now += main.main_loop_sleep_seconds(
+                has_new_frames=has_new_frames,
+                video_stream_enabled=True,
+                has_stream_clients=True,
+                has_active_cameras=True,
+                has_pending_stream_work=False,
+            )
+
+        self.assertLessEqual(abs(selected_frames - 241), 1)
+
+    def test_no_stream_clients_keep_an_idle_loop_at_fifty_milliseconds(
+        self,
+    ) -> None:
+        sleep_seconds = main.main_loop_sleep_seconds(
+            has_new_frames=False,
+            video_stream_enabled=True,
+            has_stream_clients=False,
+            has_active_cameras=True,
+            has_pending_stream_work=False,
+        )
+
+        self.assertEqual(0.05, sleep_seconds)
+
+    def test_pending_stream_work_keeps_fast_polling_without_active_camera(
+        self,
+    ) -> None:
+        sleep_seconds = main.main_loop_sleep_seconds(
+            has_new_frames=False,
+            video_stream_enabled=True,
+            has_stream_clients=True,
+            has_active_cameras=False,
+            has_pending_stream_work=True,
+        )
+
+        self.assertEqual(0.01, sleep_seconds)
+
+
+class StreamTaskFailureLogLimiterTests(unittest.TestCase):
+    def test_failures_are_limited_to_once_per_thirty_seconds(self) -> None:
+        limiter = main.StreamTaskFailureLogLimiter()
+
+        self.assertTrue(limiter.failed(100.0))
+        self.assertFalse(limiter.failed(129.999))
+        self.assertTrue(limiter.failed(130.0))
+
+    def test_success_resets_the_failure_log_window(self) -> None:
+        limiter = main.StreamTaskFailureLogLimiter()
+        limiter.failed(100.0)
+
+        limiter.succeeded()
+
+        self.assertTrue(limiter.failed(100.1))
 
 
 class StreamCameraBatchTests(unittest.IsolatedAsyncioTestCase):
@@ -80,19 +151,39 @@ class StreamCameraBatchTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual([b"camera-two"], broadcasts)
 
-    async def test_broadcast_failure_propagates_as_a_batch_failure(self) -> None:
-        async def broadcast(_payload: bytes) -> None:
-            raise ConnectionError("client send failed")
+    async def test_broadcast_failure_does_not_block_later_camera_payload(
+        self,
+    ) -> None:
+        broadcasts: list[bytes] = []
+        first_failure = ConnectionError("client send failed")
+
+        async def broadcast(payload: bytes) -> None:
+            broadcasts.append(payload)
+            if payload == b"camera-zero":
+                raise first_failure
+
+        def encode(
+            camera_index: int, _frame: np.ndarray, _config: object
+        ) -> bytes:
+            return f"camera-{['zero', 'one'][camera_index]}".encode()
 
         with (
-            patch.object(main, "encode_camera_frame", return_value=b"encoded"),
-            self.assertRaisesRegex(ConnectionError, "client send failed"),
+            patch.object(main, "encode_camera_frame", side_effect=encode),
+            self.assertRaises(ConnectionError) as raised,
         ):
             await main.stream_camera_batch(
-                {0: np.zeros((1, 1, 3), dtype=np.uint8)},
+                {
+                    camera_index: np.full(
+                        (1, 1, 3), camera_index, dtype=np.uint8
+                    )
+                    for camera_index in range(2)
+                },
                 AppConfig().video_stream,
                 broadcast,
             )
+
+        self.assertIs(first_failure, raised.exception)
+        self.assertEqual([b"camera-zero", b"camera-one"], broadcasts)
 
 
 class MainTests(unittest.TestCase):
