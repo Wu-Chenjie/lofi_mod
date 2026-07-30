@@ -6,6 +6,7 @@ import numpy as np
 import torch
 
 from congyin_detector.config import BehaviorConfig, ModelConfig
+from congyin_detector.behavior import Observation
 from congyin_detector.inference import Box, VisionInference, phone_body_overlap
 
 
@@ -95,14 +96,14 @@ class VisionInferenceTests(unittest.TestCase):
 
     def test_phone_body_overlap_uses_highest_valid_phone(self) -> None:
         evidence = phone_body_overlap(
-            [Box(65, 200, 165, 300, 0.61), Box(120, 250, 220, 350, 0.93)],
+            [Box(65, 200, 165, 300, 0.93), Box(120, 250, 220, 350, 0.61)],
             person_box(),
             0.35,
             0.80,
         )
         self.assertTrue(evidence.hit)
         self.assertEqual(1.0, evidence.ratio)
-        self.assertAlmostEqual(0.93, evidence.confidence)
+        self.assertAlmostEqual(0.61, evidence.confidence)
 
     def test_phone_body_overlap_keeps_a_valid_zero_confidence_hit(self) -> None:
         evidence = phone_body_overlap(
@@ -119,6 +120,11 @@ class VisionInferenceTests(unittest.TestCase):
         self.assertFalse(evidence.hit)
         self.assertEqual(0.0, evidence.ratio)
         self.assertEqual(0.0, evidence.confidence)
+
+    def test_observation_preserves_phone_near_hand_positional_argument(self) -> None:
+        observation = Observation(1.0, True, True)
+        self.assertTrue(observation.phone_near_hand)
+        self.assertFalse(observation.phone_body_overlap)
 
     def test_detect_only_result_uses_phone_body_overlap(self) -> None:
         detect_result = SimpleNamespace(

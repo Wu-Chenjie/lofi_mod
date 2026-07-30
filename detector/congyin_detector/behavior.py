@@ -11,13 +11,13 @@ from .protocol import EventMessage
 class Observation:
     timestamp: float
     person_present: bool
-    phone_body_overlap: bool = False
     phone_near_hand: bool = False
     head_down: bool = False
     phone_strong: bool = False
     phone_weak: bool = False
     lying_pose: bool = False
     confidence: float = 0.0
+    phone_body_overlap: bool = False
 
 
 def merge_observations(observations: list[Observation], timestamp: float) -> Observation:
