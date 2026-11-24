@@ -16,7 +16,7 @@ namespace CongyinReminderMod
         private const double DecodeWarningIntervalSeconds = 30.0;
         private readonly ManualLogSource _log;
         private readonly ModSettings _settings;
-        private readonly Dictionary<int, Texture2D> _textures = new Dictionary<int, Texture2D>();
+        private readonly SortedList<int, Texture2D> _textures = new SortedList<int, Texture2D>();
         private readonly HashSet<int> _activeCameras = new HashSet<int>();
         private readonly CameraWindowLayoutState _layout = new CameraWindowLayoutState();
         private readonly Dictionary<int, FrameRateTracker> _frameRates =
@@ -38,21 +38,10 @@ namespace CongyinReminderMod
 
         public void SetActiveCameras(int[] cameraIndexes)
         {
-            var knownCameraIndexes = new HashSet<int>(_textures.Keys);
-            knownCameraIndexes.UnionWith(_lastDecodeWarningAt.Keys);
-            _activeCameras.Clear();
-            foreach (var cameraIndex in cameraIndexes)
-                _activeCameras.Add(cameraIndex);
-            _hasAuthoritativeTopology = true;
-
-            var stale = new List<int>();
-            foreach (var cameraIndex in knownCameraIndexes)
+            foreach (var cameraIndex in _activeCameras)
             {
-                if (!_activeCameras.Contains(cameraIndex))
-                    stale.Add(cameraIndex);
-            }
-            foreach (var cameraIndex in stale)
-            {
+                if (Array.IndexOf(cameraIndexes, cameraIndex) >= 0)
+                    continue;
                 if (_textures.TryGetValue(cameraIndex, out var texture))
                 {
                     UnityEngine.Object.Destroy(texture);
@@ -63,6 +52,9 @@ namespace CongyinReminderMod
                 if (_resizingCamera == cameraIndex)
                     CancelResize();
             }
+            _activeCameras.Clear();
+            _activeCameras.UnionWith(cameraIndexes);
+            _hasAuthoritativeTopology = true;
         }
 
         public void UpdateFrame(CameraFrame frame)
@@ -151,8 +143,7 @@ namespace CongyinReminderMod
 
         private float DrawVisibleWindows()
         {
-            var cameraIndexes = new List<int>(_textures.Keys);
-            cameraIndexes.Sort();
+            var cameraIndexes = _textures.Keys;
             var configuredHeight = _settings.CameraHeight.Value;
             var targetHeight = float.IsNaN(configuredHeight)
                 || float.IsInfinity(configuredHeight)

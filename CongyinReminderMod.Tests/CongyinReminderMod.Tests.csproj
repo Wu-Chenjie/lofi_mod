@@ -17,6 +17,7 @@
     <Compile Include="..\CongyinReminderMod\NativeReactionInvoker.cs" Link="NativeReactionInvoker.cs" />
     <Compile Include="..\CongyinReminderMod\CameraWindowGeometry.cs" Link="CameraWindowGeometry.cs" />
     <Compile Include="..\CongyinReminderMod\FrameRateTracker.cs" Link="FrameRateTracker.cs" />
+    <Compile Include="..\CongyinReminderMod\Protocol.cs" Link="Protocol.cs" />
     <Compile Include="..\CongyinReminderMod\VideoCallOverlay.cs" Link="VideoCallOverlay.cs" />
   </ItemGroup>
 </Project>

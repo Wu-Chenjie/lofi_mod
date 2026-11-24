@@ -7,7 +7,7 @@ namespace CongyinReminderMod
     {
         private enum FakeReactionType
         {
-            Click = 0,
+            Click = 7,
             HeroineSelf = 1
         }
 
@@ -55,7 +55,7 @@ namespace CongyinReminderMod
         public void InvokesReactionReadyWithClickEnumMember()
         {
             var target = new FakeFacility { Result = true };
-            var accepted = NativeReactionInvoker.TryInvoke(target.GetType(), target, out var error);
+            var accepted = NativeReactionInvoker.Resolve(target.GetType(), out _)!.TryInvoke(target, out var error);
             Assert.True(accepted);
             Assert.Equal(FakeReactionType.Click, target.Received);
             Assert.Equal(string.Empty, error);
@@ -66,7 +66,7 @@ namespace CongyinReminderMod
         {
             var target = new MissingClickFacility();
 
-            Assert.False(NativeReactionInvoker.TryInvoke(target.GetType(), target, out var error));
+            Assert.Null(NativeReactionInvoker.Resolve(target.GetType(), out var error));
             Assert.False(target.Invoked);
             Assert.Contains("Click", error);
         }
@@ -75,7 +75,7 @@ namespace CongyinReminderMod
         public void PropagatesFalseWithoutTreatingItAsReflectionError()
         {
             var target = new FakeFacility { Result = false };
-            Assert.False(NativeReactionInvoker.TryInvoke(target.GetType(), target, out var error));
+            Assert.False(NativeReactionInvoker.Resolve(target.GetType(), out _)!.TryInvoke(target, out var error));
             Assert.Equal(string.Empty, error);
         }
 
@@ -83,7 +83,7 @@ namespace CongyinReminderMod
         public void RejectsWrongSignature()
         {
             var target = new WrongSignatureFacility();
-            Assert.False(NativeReactionInvoker.TryInvoke(target.GetType(), target, out var error));
+            Assert.Null(NativeReactionInvoker.Resolve(target.GetType(), out var error));
             Assert.NotEmpty(error);
         }
 
@@ -91,7 +91,7 @@ namespace CongyinReminderMod
         public void ConvertsTargetExceptionIntoError()
         {
             var target = new ThrowingFacility();
-            Assert.False(NativeReactionInvoker.TryInvoke(target.GetType(), target, out var error));
+            Assert.False(NativeReactionInvoker.Resolve(target.GetType(), out _)!.TryInvoke(target, out var error));
             Assert.Contains("scene is busy", error);
         }
     }

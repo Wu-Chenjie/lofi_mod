@@ -15,6 +15,7 @@ namespace CongyinReminderMod
         private readonly Func<string> _url;
         private readonly Func<float> _reconnectSeconds;
         private readonly Action<ServerMessage> _onMessage;
+        private readonly Func<bool> _receiveVideo;
         private readonly Action<CameraFrame> _onCameraFrame;
         private readonly Action<bool> _onConnection;
         private readonly CancellationTokenSource _stop = new CancellationTokenSource();
@@ -25,6 +26,7 @@ namespace CongyinReminderMod
             Func<string> url,
             Func<float> reconnectSeconds,
             Action<ServerMessage> onMessage,
+            Func<bool> receiveVideo,
             Action<CameraFrame> onCameraFrame,
             Action<bool> onConnection)
         {
@@ -32,14 +34,16 @@ namespace CongyinReminderMod
             _url = url;
             _reconnectSeconds = reconnectSeconds;
             _onMessage = onMessage;
+            _receiveVideo = receiveVideo;
             _onCameraFrame = onCameraFrame;
             _onConnection = onConnection;
         }
 
         public void Start()
         {
-            if (_worker == null)
-                _worker = Task.Run(() => RunAsync(_stop.Token));
+            if (_worker != null) return;
+            var token = _stop.Token;
+            _worker = Task.Run(() => RunAsync(token));
         }
 
         private async Task RunAsync(CancellationToken token)
@@ -84,35 +88,33 @@ namespace CongyinReminderMod
 
         private async Task ReceiveLoopAsync(ClientWebSocket socket, CancellationToken token)
         {
-            var buffer = new byte[8192];
+            var chunk = new ArraySegment<byte>(new byte[8192]);
+            using var message = new MemoryStream();
             while (socket.State == WebSocketState.Open && !token.IsCancellationRequested)
             {
-                using (var message = new MemoryStream())
+                message.SetLength(0);
+                WebSocketReceiveResult result;
+                do
                 {
-                    WebSocketReceiveResult result;
-                    do
+                    result = await socket.ReceiveAsync(chunk, token).ConfigureAwait(false);
+                    if (result.MessageType == WebSocketMessageType.Close)
                     {
-                        result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), token).ConfigureAwait(false);
-                        if (result.MessageType == WebSocketMessageType.Close)
-                        {
-                            await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "bye", token).ConfigureAwait(false);
-                            return;
-                        }
-                        message.Write(buffer, 0, result.Count);
-                        if (message.Length > 2 * 1024 * 1024)
-                            throw new InvalidDataException("服务端消息超过 2 MiB");
-                    } while (!result.EndOfMessage);
-
-                    var payload = message.ToArray();
-                    if (result.MessageType == WebSocketMessageType.Binary)
-                    {
-                        var frame = ParseCameraFrame(payload);
-                        if (frame != null)
-                            _onCameraFrame(frame);
-                        continue;
+                        await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "bye", token).ConfigureAwait(false);
+                        return;
                     }
+                    if (message.Length + result.Count > 2 * 1024 * 1024)
+                        throw new InvalidDataException("服务端消息超过 2 MiB");
+                    message.Write(chunk.Array!, 0, result.Count);
+                } while (!result.EndOfMessage);
 
-                    var json = Encoding.UTF8.GetString(payload);
+                if (result.MessageType == WebSocketMessageType.Binary)
+                {
+                    if (_receiveVideo() && CameraFrame.Parse(message.GetBuffer().AsSpan(0, (int)message.Length)) is CameraFrame frame)
+                        _onCameraFrame(frame);
+                }
+                else
+                {
+                    var json = Encoding.UTF8.GetString(message.GetBuffer(), 0, (int)message.Length);
                     var parsed = JsonUtility.FromJson<ServerMessage>(json);
                     if (parsed != null)
                         _onMessage(parsed);
@@ -120,27 +122,13 @@ namespace CongyinReminderMod
             }
         }
 
-        private static CameraFrame? ParseCameraFrame(byte[] payload)
-        {
-            const int headerSize = 15;
-            if (payload.Length <= headerSize
-                || payload[0] != (byte)'C'
-                || payload[1] != (byte)'G'
-                || payload[2] != (byte)'R'
-                || payload[3] != (byte)'F'
-                || payload[4] != 1)
-                return null;
-            var cameraIndex = BitConverter.ToUInt16(payload, 5);
-            var timestampMs = BitConverter.ToInt64(payload, 7);
-            var jpeg = new byte[payload.Length - headerSize];
-            Buffer.BlockCopy(payload, headerSize, jpeg, 0, jpeg.Length);
-            return new CameraFrame(cameraIndex, timestampMs, jpeg);
-        }
-
         public void Dispose()
         {
             _stop.Cancel();
-            _stop.Dispose();
+            if (_worker == null)
+                _stop.Dispose();
+            else
+                _ = _worker.ContinueWith(_ => _stop.Dispose(), TaskScheduler.Default);
         }
     }
 }

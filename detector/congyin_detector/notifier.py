@@ -40,7 +40,9 @@ class NotificationServer:
         self._heartbeat_task: asyncio.Task[None] | None = None
 
     async def __aenter__(self) -> "NotificationServer":
-        self._server = await websockets.serve(self._handle, self.host, self.port)
+        self._server = await websockets.serve(
+            self._handle, self.host, self.port, compression=None
+        )
         self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
         log.info("WebSocket 已监听 ws://%s:%s", self.host, self.port)
         return self

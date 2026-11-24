@@ -238,6 +238,7 @@ async def run(
     previous_active_indexes: set[int] = set()
     last_tray_status_at = float("-inf")
     last_valid_result_at = float("-inf")
+    next_preview_at = 0.0
     last_completed_at = float("-inf")
     model_fps = 0.0
     stop_requested = False
@@ -359,6 +360,7 @@ async def run(
                 for command in tray.commands.drain():
                     if command.action is TrayAction.SHOW_PREVIEW:
                         preview.show()
+                        next_preview_at = 0.0
                     elif command.action is TrayAction.HIDE_PREVIEW:
                         preview.hide()
                     elif (
@@ -529,7 +531,8 @@ async def run(
                             )
                         )
 
-                if preview.visible and last_results:
+                if preview.visible and last_results and now >= next_preview_at:
+                    next_preview_at = now + 1 / config.model.target_fps
                     shown = draw_preview_mosaic(
                         {
                             index: result

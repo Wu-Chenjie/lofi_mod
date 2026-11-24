@@ -111,7 +111,7 @@ def encode_camera_frame(
     if not ok:
         return None
     timestamp_ms = time.time_ns() // 1_000_000
-    return HEADER.pack(MAGIC, VERSION, camera_index, timestamp_ms) + encoded.tobytes()
+    return b"".join((HEADER.pack(MAGIC, VERSION, camera_index, timestamp_ms), encoded))
 
 
 def decode_camera_frame(payload: bytes) -> tuple[int, int, bytes]:

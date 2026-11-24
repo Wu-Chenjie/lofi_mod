@@ -50,7 +50,7 @@ namespace CongyinReminderMod
                 () =>
                 {
                     calls.Add("native");
-                    return NativeReactionInvoker.TryInvoke(target.GetType(), target, out error);
+                    return NativeReactionInvoker.Resolve(target.GetType(), out _)!.TryInvoke(target, out error);
                 },
                 () => calls.Add("animation"),
                 () =>

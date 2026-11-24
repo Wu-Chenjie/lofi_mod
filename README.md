@@ -94,6 +94,8 @@ camera:
 
 ## 2. 安装 Mod
 
+Mod 2.1.0 已在 Windows 版《Chill with You: Lo-Fi Story》1.18.1（Steam Build `26586283`）上验证。该构建使用 Unity `2022.3.62f2`，实测加载器为 BepInEx `5.4.23.4` x64。进入房间后，可在 `BepInEx/LogOutput.log` 中核对 Mod、游戏和 Unity 的版本，以及游戏是否接受了原生点击提醒。
+
 当前工程针对 **Unity Mono + BepInEx 5 x64**。先把 BepInEx 5 解压到游戏根目录，启动游戏一次，确认生成 `BepInEx/LogOutput.log`。然后：
 
 ```powershell

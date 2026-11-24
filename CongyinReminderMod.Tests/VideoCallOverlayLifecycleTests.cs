@@ -125,9 +125,9 @@ public sealed class VideoCallOverlayLifecycleTests
     private static CameraWindowLayoutState Layout(VideoCallOverlay overlay) =>
         GetField<CameraWindowLayoutState>(overlay, "_layout");
 
-    private static Dictionary<int, Texture2D> Textures(
+    private static IDictionary<int, Texture2D> Textures(
         VideoCallOverlay overlay) =>
-        GetField<Dictionary<int, Texture2D>>(overlay, "_textures");
+        GetField<IDictionary<int, Texture2D>>(overlay, "_textures");
 
     private static T GetField<T>(VideoCallOverlay overlay, string name) =>
         (T)(typeof(VideoCallOverlay)
@@ -159,11 +159,4 @@ internal sealed class ModSettings
     public TestConfigEntry<bool> ShowCameraVideo { get; } = new(true);
     public TestConfigEntry<float> CameraHeight { get; } = new(200f);
     public TestConfigEntry<bool> MirrorCameraVideo { get; } = new(true);
-}
-
-internal sealed class CameraFrame(int cameraIndex, long timestampMs, byte[] jpeg)
-{
-    public int CameraIndex { get; } = cameraIndex;
-    public long TimestampMs { get; } = timestampMs;
-    public byte[] Jpeg { get; } = jpeg;
 }

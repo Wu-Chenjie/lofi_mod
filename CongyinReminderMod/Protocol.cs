@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 
 namespace CongyinReminderMod
 {
@@ -35,6 +36,19 @@ namespace CongyinReminderMod
         public int CameraIndex { get; }
         public long TimestampMs { get; }
         public byte[] Jpeg { get; }
+
+        public static CameraFrame? Parse(ReadOnlySpan<byte> payload)
+        {
+            const int headerSize = 15;
+            if (payload.Length <= headerSize || payload[0] != 'C' || payload[1] != 'G'
+                || payload[2] != 'R' || payload[3] != 'F' || payload[4] != 1)
+                return null;
+
+            return new CameraFrame(
+                BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(5)),
+                BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(7)),
+                payload.Slice(headerSize).ToArray());
+        }
 
         public CameraFrame(int cameraIndex, long timestampMs, byte[] jpeg)
         {

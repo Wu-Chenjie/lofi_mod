@@ -7,8 +7,6 @@ from typing import Any
 
 import cv2
 import numpy as np
-import torch
-from ultralytics import YOLO
 
 from .behavior import Observation
 from .config import BehaviorConfig, ModelConfig
@@ -94,6 +92,10 @@ class VisionInference:
     """使用 Ultralytics 的 COCO detect + pose 模型，不维护自定义推理轮子。"""
 
     def __init__(self, model: ModelConfig, behavior: BehaviorConfig) -> None:
+        import torch
+        from ultralytics import YOLO
+        from ultralytics.cfg import DEFAULT_CFG_DICT
+
         self.config = model
         self.behavior = behavior
         self.detect_model = YOLO(model.detect)
@@ -103,11 +105,16 @@ class VisionInference:
             if model.device == "auto"
             else model.device
         )
-        self.half = self.device != "cpu"
+        use_fp16 = self.device != "cpu"
+        self._precision = (
+            {"quantize": 16 if use_fp16 else None}
+            if "quantize" in DEFAULT_CFG_DICT
+            else {"half": use_fp16}
+        )
         log.info(
             "推理设备: %s (%s)，Detect=%s，Pose=%s",
             self.device,
-            "FP16" if self.half else "FP32",
+            "FP16" if use_fp16 else "FP32",
             model.detect,
             model.pose,
         )
@@ -128,16 +135,16 @@ class VisionInference:
             conf=self.config.detect_confidence,
             classes=[0, 67],
             device=self.device,
-            half=self.half,
             verbose=False,
+            **self._precision,
         )
         pose_results = self.pose_model.predict(
             source=sources,
             imgsz=self.config.pose_image_size,
             conf=self.config.pose_confidence,
             device=self.device,
-            half=self.half,
             verbose=False,
+            **self._precision,
         )
         return {
             camera_index: self._build_result(frame, timestamp, detect, pose)
@@ -152,10 +159,11 @@ class VisionInference:
         person_boxes: list[Box] = []
         phone_boxes: list[Box] = []
         if detect_result.boxes is not None:
-            for raw in detect_result.boxes:
-                class_id = int(raw.cls.item())
-                coords = raw.xyxy[0].cpu().tolist()
-                box = Box(*coords, float(raw.conf.item()))
+            boxes = detect_result.boxes.cpu()
+            for coords, confidence, class_id in zip(
+                boxes.xyxy.tolist(), boxes.conf.tolist(), boxes.cls.tolist(), strict=True
+            ):
+                box = Box(*coords, confidence)
                 if class_id == 0:
                     person_boxes.append(box)
                 elif class_id == 67:

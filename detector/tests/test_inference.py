@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 import torch
+from ultralytics.engine.results import Boxes
 
 from congyin_detector.config import BehaviorConfig, ModelConfig
 from congyin_detector.behavior import Observation
@@ -40,14 +41,6 @@ def keypoints(
         set_point(9, left_wrist)
         set_point(10, (360, 360))
     return points
-
-
-def raw_box(class_id: int, coords: list[float], confidence: float) -> SimpleNamespace:
-    return SimpleNamespace(
-        cls=torch.tensor(class_id),
-        xyxy=torch.tensor([coords], dtype=torch.float32),
-        conf=torch.tensor(confidence),
-    )
 
 
 class VisionInferenceTests(unittest.TestCase):
@@ -134,10 +127,10 @@ class VisionInferenceTests(unittest.TestCase):
 
     def test_detect_only_result_uses_phone_body_overlap(self) -> None:
         detect_result = SimpleNamespace(
-            boxes=[
-                raw_box(0, [100, 100, 500, 700], 0.90),
-                raw_box(67, [220, 250, 320, 350], 0.82),
-            ]
+            boxes=Boxes(torch.tensor([
+                [100, 100, 500, 700, 0.90, 0],
+                [220, 250, 320, 350, 0.82, 67],
+            ]), (720, 1280))
         )
         pose_result = SimpleNamespace(boxes=None, keypoints=None)
 
@@ -160,10 +153,10 @@ class VisionInferenceTests(unittest.TestCase):
         self,
     ) -> None:
         detect_result = SimpleNamespace(
-            boxes=[
-                raw_box(67, [80, 330, 140, 410], 0.71),
-                raw_box(67, [220, 220, 280, 280], 0.82),
-            ]
+            boxes=Boxes(torch.tensor([
+                [80, 330, 140, 410, 0.71, 67],
+                [220, 220, 280, 280, 0.82, 67],
+            ]), (720, 1280))
         )
         points = keypoints(nose=(300, 300), left_wrist=(110, 370))
         points[11] = (400, 330, 0.9)
@@ -225,7 +218,7 @@ class VisionInferenceTests(unittest.TestCase):
     def test_two_frames_use_one_detect_and_one_pose_predict_call(self) -> None:
         self.vision.config = ModelConfig(device="cpu")
         self.vision.device = "cpu"
-        self.vision.half = False
+        self.vision._precision = {"quantize": None}
         self.vision.detect_model = Mock()
         self.vision.pose_model = Mock()
         self.vision.detect_model.predict.return_value = [Mock(), Mock()]

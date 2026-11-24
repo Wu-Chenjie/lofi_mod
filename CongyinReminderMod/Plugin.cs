@@ -9,7 +9,7 @@ namespace CongyinReminderMod
     {
         public const string PluginId = "com.lofi.congyin-reminder";
         public const string PluginName = "Congyin Reminder";
-        public const string PluginVersion = "2.0.0";
+        public const string PluginVersion = "2.1.0";
 
         private readonly ConcurrentQueue<ServerMessage> _messages = new ConcurrentQueue<ServerMessage>();
         private readonly ConcurrentDictionary<int, CameraFrame> _latestFrames = new ConcurrentDictionary<int, CameraFrame>();
@@ -32,11 +32,12 @@ namespace CongyinReminderMod
                 () => _settings.ServerUrl.Value,
                 () => _settings.ReconnectSeconds.Value,
                 message => _messages.Enqueue(message),
+                () => _settings.ShowCameraVideo.Value,
                 frame => _latestFrames[frame.CameraIndex] = frame,
                 connected => _connected = connected);
             _client.Start();
             Logger.LogInfo(
-                "聪音摸鱼提醒 Mod V2 已启动；调试热键" +
+                $"聪音摸鱼提醒 {PluginVersion} 已启动，游戏 {Application.version}，Unity {Application.unityVersion}，调试热键" +
                 (_settings.EnableDebugHotkeys.Value ? "已启用（F8/F9）" : "已关闭"));
         }
 
