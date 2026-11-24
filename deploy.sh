@@ -249,7 +249,13 @@ fi
 if [[ -f "$CONFIG_FILE" ]]; then
     cp -f "$CONFIG_FILE" "$BACKUP_DIR/com.lofi.congyin-reminder.cfg"
 fi
+if [[ -f "$DESTINATION/detector-path.txt" ]]; then
+    cp -f "$DESTINATION/detector-path.txt" "$BACKUP_DIR/"
+fi
 cp -f "$MOD_DLL" "$DESTINATION/CongyinReminderMod.dll"
+if [[ -f "$VENV_DIR/Scripts/python.exe" ]]; then
+    (cd "$DETECTOR_DIR" && PYTHONIOENCODING=utf-8 "$VENV_PYTHON" -c 'from pathlib import Path; print(Path.cwd())') > "$DESTINATION/detector-path.txt"
+fi
 cp -R "$ROOT_DIR/CongyinReminderMod/audio/." "$DESTINATION/audio/"
 
 cat <<EOF

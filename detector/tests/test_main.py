@@ -1,3 +1,4 @@
+import os
 import threading
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -380,6 +381,37 @@ class MainTests(unittest.TestCase):
 
 
 class MainCameraTopologyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_occupied_port_does_not_load_models_or_start_cameras(self) -> None:
+        server = MagicMock()
+        server.__aenter__.side_effect = OSError("port already in use")
+        with (
+            patch.object(main, "NotificationServer", return_value=server),
+            patch.object(main, "VisionInference") as inference,
+            patch.object(main, "CameraManager") as manager,
+        ):
+            with self.assertRaisesRegex(OSError, "port already in use"):
+                await main.run(AppConfig())
+        inference.assert_not_called()
+        manager.return_value.start_all.assert_not_called()
+
+    async def test_game_exit_before_startup_skips_models_and_cameras(self) -> None:
+        read_fd, write_fd = os.pipe()
+        try:
+            game_closed = main.watch_game_pipe(read_fd)
+            with os.fdopen(write_fd, "wb"):
+                self.assertFalse(game_closed.is_set())
+            self.assertTrue(game_closed.wait(timeout=3))
+            with (
+                patch.object(main, "NotificationServer"),
+                patch.object(main, "VisionInference") as inference,
+                patch.object(main, "CameraManager") as manager,
+            ):
+                await main.run(AppConfig(), game_closed=game_closed)
+            inference.assert_not_called()
+            manager.return_value.start_all.assert_not_called()
+        finally:
+            os.close(read_fd)
+
     async def test_adding_an_active_camera_resets_phone_evidence(self) -> None:
         engine = MagicMock()
         engine.state = "focus"

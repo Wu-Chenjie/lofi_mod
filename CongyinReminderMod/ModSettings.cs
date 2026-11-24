@@ -7,6 +7,7 @@ namespace CongyinReminderMod
     {
         public ConfigEntry<string> ServerUrl { get; }
         public ConfigEntry<float> ReconnectSeconds { get; }
+        public ConfigEntry<bool> AutoStartDetector { get; }
         public ConfigEntry<bool> Enabled { get; }
         public ConfigEntry<bool> ShowOverlay { get; }
         public ConfigEntry<float> OverlaySeconds { get; }
@@ -40,6 +41,7 @@ namespace CongyinReminderMod
         {
             ServerUrl = config.Bind("连接", "ServerUrl", "ws://127.0.0.1:8765", "检测端地址");
             ReconnectSeconds = config.Bind("连接", "ReconnectSeconds", 3f, "断线重连间隔");
+            AutoStartDetector = config.Bind("连接", "AutoStartDetector", true, "Windows 上随游戏启动和退出本机检测端");
             Enabled = config.Bind("提醒", "Enabled", true, "总开关");
             ShowOverlay = config.Bind("提醒", "ShowOverlay", true, "显示右上角文字角标");
             OverlaySeconds = config.Bind("提醒", "OverlaySeconds", 5f, "角标显示秒数");

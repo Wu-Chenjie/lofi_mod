@@ -49,7 +49,7 @@ cd 路径\lofi_mod
 .\detector\.venv\Scripts\python.exe .\detector\main.py --list-cameras
 ```
 
-修改 [detector/config.yaml](./detector/config.yaml)，再启动：
+检测参数保存在 [detector/config.yaml](./detector/config.yaml)。在 Windows 上按下节部署 Mod 后，直接从 Steam 启动游戏即可。要单独运行检测端，可用：
 
 ```powershell
 .\scripts\run_detector.ps1
@@ -102,7 +102,9 @@ Mod 2.1.0 已在 Windows 版《Chill with You: Lo-Fi Story》1.18.1（Steam Buil
 .\scripts\build_and_deploy_mod.ps1 -GameRoot "D:\SteamLibrary\steamapps\common\你的游戏目录"
 ```
 
-启动游戏。顶部会按当前摄像头数量自动排列视频通话画面，状态和提醒显示在视频区域下方。Mod 配置位于：
+从 Steam 启动游戏后，Mod 会先连接已有的检测端。如果首次连接本机失败，Mod 2.2 会在后台启动检测端。退出游戏时，这次随游戏启动的检测端会释放摄像头并退出；手动启动的检测端由托盘控制。部署脚本将检测端目录写入插件旁的 `detector-path.txt`。移动检测端后请重新部署，或更新这个文件中的绝对路径。
+
+进入房间后，顶部会按当前摄像头数量排列视频画面，状态和提醒显示在视频区域下方。可在以下文件的 `[连接]` 中设置 `AutoStartDetector = false` 关闭自动启动。
 
 ```text
 BepInEx/config/com.lofi.congyin-reminder.cfg

@@ -18,6 +18,7 @@ namespace CongyinReminderMod
         private readonly Func<bool> _receiveVideo;
         private readonly Action<CameraFrame> _onCameraFrame;
         private readonly Action<bool> _onConnection;
+        private readonly Action<Uri> _onInitialConnectFailure;
         private readonly CancellationTokenSource _stop = new CancellationTokenSource();
         private Task? _worker;
 
@@ -28,7 +29,8 @@ namespace CongyinReminderMod
             Action<ServerMessage> onMessage,
             Func<bool> receiveVideo,
             Action<CameraFrame> onCameraFrame,
-            Action<bool> onConnection)
+            Action<bool> onConnection,
+            Action<Uri> onInitialConnectFailure)
         {
             _log = log;
             _url = url;
@@ -37,6 +39,7 @@ namespace CongyinReminderMod
             _receiveVideo = receiveVideo;
             _onCameraFrame = onCameraFrame;
             _onConnection = onConnection;
+            _onInitialConnectFailure = onInitialConnectFailure;
         }
 
         public void Start()
@@ -48,14 +51,19 @@ namespace CongyinReminderMod
 
         private async Task RunAsync(CancellationToken token)
         {
+            var firstAttempt = true;
             while (!token.IsCancellationRequested)
             {
                 using (var socket = new ClientWebSocket())
                 {
+                    Uri? launchEndpoint = null;
                     socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(10);
                     try
                     {
-                        await socket.ConnectAsync(new Uri(_url()), token).ConfigureAwait(false);
+                        var endpoint = new Uri(_url());
+                        if (firstAttempt) launchEndpoint = endpoint;
+                        await socket.ConnectAsync(endpoint, token).ConfigureAwait(false);
+                        launchEndpoint = null;
                         _onConnection(true);
                         _log.LogInfo("已连接聪音检测端");
                         await ReceiveLoopAsync(socket, token).ConfigureAwait(false);
@@ -67,9 +75,12 @@ namespace CongyinReminderMod
                     catch (Exception exception)
                     {
                         _log.LogWarning("检测端连接中断: " + exception.Message);
+                        if (launchEndpoint != null && !token.IsCancellationRequested)
+                            _onInitialConnectFailure(launchEndpoint);
                     }
                     finally
                     {
+                        firstAttempt = false;
                         _onConnection(false);
                     }
                 }

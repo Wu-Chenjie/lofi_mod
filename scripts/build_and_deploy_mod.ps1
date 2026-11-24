@@ -65,7 +65,13 @@ if (Test-Path $installedDll) {
 if (Test-Path $generatedConfig) {
     Copy-Item $generatedConfig (Join-Path $backup "com.lofi.congyin-reminder.cfg") -Force
 }
+$pathFile = Join-Path $destination "detector-path.txt"
+if (Test-Path -LiteralPath $pathFile) {
+    Copy-Item -LiteralPath $pathFile -Destination $backup -Force
+}
 Copy-Item $dll $destination -Force
+$detectorPath = Join-Path $root "detector"
+Set-Content -LiteralPath $pathFile -Value $detectorPath -Encoding UTF8
 $audioSource = Join-Path $root "CongyinReminderMod/audio"
 Copy-Item $audioSource $destination -Recurse -Force
 Write-Host "Deployed to $destination"

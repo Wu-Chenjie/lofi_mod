@@ -6,6 +6,8 @@ import logging
 import os
 import platform
 import subprocess
+import sys
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, suppress
@@ -214,9 +216,9 @@ async def run(
     config: AppConfig,
     force_no_preview: bool = False,
     log_dir: Path | None = None,
+    game_closed: threading.Event | None = None,
 ) -> None:
     engine = build_engine(config)
-    inference = VisionInference(config.model, config.behavior)
     started = time.monotonic()
     manager = CameraManager(config.camera)
     scheduler = InferenceScheduler(config.model.target_fps)
@@ -313,14 +315,22 @@ async def run(
         stream_task = None
 
     try:
-        await manager.start_all()
-        log.info("固定摄像头已启动: %s", config.camera.indexes)
-        tray.start()
         async with AsyncExitStack() as resources:
+            # Claim the listening port before two concurrent launches can open the cameras.
             await resources.enter_async_context(server)
             resources.push_async_callback(cancel_streaming)
+            if game_closed is not None and game_closed.is_set():
+                return
+            inference = VisionInference(config.model, config.behavior)
+            if game_closed is not None and game_closed.is_set():
+                return
+            await manager.start_all()
+            log.info("固定摄像头已启动: %s", config.camera.indexes)
+            tray.start()
             await server.broadcast(state_message("focus", 0))
             while not stop_requested and not preview.exit_requested:
+                if game_closed is not None and game_closed.is_set():
+                    break
                 now = time.monotonic()
 
                 for camera_index, restart_task in list(restart_tasks.items()):
@@ -600,7 +610,23 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--no-preview", action="store_true", help="不显示摄像头调试窗口")
     parser.add_argument("--list-cameras", action="store_true", help="列出可读取的摄像头序号")
+    parser.add_argument("--game-port", type=int, help=argparse.SUPPRESS)
     return parser.parse_args()
+
+
+def watch_game_pipe(fd: int) -> threading.Event:
+    closed = threading.Event()
+
+    def wait_for_close() -> None:
+        try:
+            os.read(fd, 1)
+        except OSError:
+            log.debug("游戏进程管道已断开", exc_info=True)
+        finally:
+            closed.set()
+
+    threading.Thread(target=wait_for_close, name="game-lifetime", daemon=True).start()
+    return closed
 
 
 def main() -> None:
@@ -611,7 +637,14 @@ def main() -> None:
     if args.list_cameras:
         print("可用摄像头:", probe_cameras())
         return
-    asyncio.run(run(load_config(config_path), args.no_preview, log_dir))
+    config = load_config(config_path)
+    game_closed = None
+    if args.game_port is not None:
+        if args.game_port != config.server.port:
+            log.error("Mod 连接端口 %s 与检测端配置 %s 不一致", args.game_port, config.server.port)
+            return
+        game_closed = watch_game_pipe(sys.stdin.fileno())
+    asyncio.run(run(config, args.no_preview, log_dir, game_closed))
 
 
 if __name__ == "__main__":
