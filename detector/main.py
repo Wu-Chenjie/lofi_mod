@@ -417,7 +417,9 @@ async def run(
                         stream_limiter.forget(camera_index)
                         stream_buffer.discard(camera_index)
                         last_encode_failure_logged.pop(camera_index, None)
+                if previous_active_indexes != active_set:
                     engine.reset_phone_evidence()
+                if lost_indexes:
                     log.warning(
                         "摄像头画面中断，已清空手机证据窗口: %s",
                         sorted(lost_indexes),

@@ -150,6 +150,50 @@ class VisionInferenceTests(unittest.TestCase):
         self.assertFalse(result.observation.phone_strong)
         self.assertFalse(result.observation.phone_weak)
         self.assertAlmostEqual(0.82, result.observation.confidence)
+        self.assertIsNotNone(result.observation.phone_overlap_confidence)
+        self.assertAlmostEqual(0.82, result.observation.phone_overlap_confidence)
+        self.assertEqual(0.0, result.observation.phone_strong_confidence)
+        self.assertEqual(0.0, result.observation.phone_weak_confidence)
+        self.assertEqual(0.0, result.observation.lying_confidence)
+
+    def test_build_result_keeps_simultaneous_evidence_confidences_separate(
+        self,
+    ) -> None:
+        detect_result = SimpleNamespace(
+            boxes=[
+                raw_box(67, [80, 330, 140, 410], 0.71),
+                raw_box(67, [220, 220, 280, 280], 0.82),
+            ]
+        )
+        points = keypoints(nose=(300, 300), left_wrist=(110, 370))
+        points[11] = (400, 330, 0.9)
+        points[12] = (500, 330, 0.9)
+        pose_person = Box(100, 100, 500, 700, 0.93)
+
+        with patch.object(
+            self.vision, "_largest_pose", return_value=(pose_person, points)
+        ):
+            result = self.vision._build_result(
+                np.zeros((32, 32, 3), dtype=np.uint8),
+                10.0,
+                detect_result,
+                SimpleNamespace(),
+            )
+
+        observation = result.observation
+        self.assertTrue(observation.phone_body_overlap)
+        self.assertTrue(observation.phone_strong)
+        self.assertTrue(observation.phone_weak)
+        self.assertTrue(observation.lying_pose)
+        self.assertAlmostEqual(0.71, observation.confidence)
+        self.assertIsNotNone(observation.phone_overlap_confidence)
+        self.assertIsNotNone(observation.phone_strong_confidence)
+        self.assertIsNotNone(observation.phone_weak_confidence)
+        self.assertIsNotNone(observation.lying_confidence)
+        self.assertAlmostEqual(0.82, observation.phone_overlap_confidence)
+        self.assertAlmostEqual(0.71, observation.phone_strong_confidence)
+        self.assertAlmostEqual(0.71, observation.phone_weak_confidence)
+        self.assertAlmostEqual(0.93, observation.lying_confidence)
 
     def test_draw_debug_reports_phone_overlap_ratio_and_existing_flags(self) -> None:
         result = InferenceResult(

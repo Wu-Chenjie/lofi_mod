@@ -170,6 +170,7 @@ class VisionInference:
         phone_strong = False
         phone_weak = False
         phone_near_hand = False
+        phone_conf = 0.0
         head_down = False
         lying_pose = False
         confidence = person_box.confidence if person_box else 0.0
@@ -196,11 +197,31 @@ class VisionInference:
             timestamp=timestamp,
             person_present=person_box is not None,
             phone_body_overlap=overlap.hit,
+            phone_overlap_confidence=(
+                max(0.0, min(1.0, person_box.confidence, overlap.confidence))
+                if person_box is not None and overlap.hit
+                else 0.0
+            ),
             phone_near_hand=phone_near_hand,
             head_down=head_down,
             phone_strong=phone_strong,
+            phone_strong_confidence=(
+                max(0.0, min(1.0, person_box.confidence, phone_conf))
+                if person_box is not None and phone_strong
+                else 0.0
+            ),
             phone_weak=phone_weak,
+            phone_weak_confidence=(
+                max(0.0, min(1.0, person_box.confidence, phone_conf))
+                if person_box is not None and phone_weak
+                else 0.0
+            ),
             lying_pose=lying_pose,
+            lying_confidence=(
+                max(0.0, min(1.0, person_box.confidence))
+                if person_box is not None and lying_pose
+                else 0.0
+            ),
             confidence=max(0.0, min(1.0, confidence)),
         )
         return InferenceResult(

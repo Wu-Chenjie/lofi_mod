@@ -1,6 +1,6 @@
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import cv2
 import numpy as np
@@ -377,6 +377,46 @@ class MainTests(unittest.TestCase):
                 ),
                 0,
             )
+
+
+class MainCameraTopologyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_adding_an_active_camera_resets_phone_evidence(self) -> None:
+        engine = MagicMock()
+        engine.state = "focus"
+        manager = MagicMock()
+        manager.start_all = AsyncMock()
+        manager.snapshots.return_value = {}
+        manager.statuses.return_value = {}
+        active_indexes = iter(([0], [0, 1]))
+
+        def next_active_indexes() -> list[int]:
+            indexes = list(next(active_indexes))
+            if indexes == [0, 1]:
+                engine.reset_phone_evidence.reset_mock()
+            return indexes
+
+        manager.active_indexes.side_effect = next_active_indexes
+        tray = MagicMock()
+        tray.commands.drain.side_effect = [
+            [],
+            [MagicMock(action=main.TrayAction.EXIT, camera_index=None)],
+        ]
+        preview = MagicMock(exit_requested=False, visible=False)
+        server = MagicMock(has_clients=False)
+        server.broadcast = AsyncMock()
+
+        with (
+            patch.object(main, "build_engine", return_value=engine),
+            patch.object(main, "VisionInference"),
+            patch.object(main, "CameraManager", return_value=manager),
+            patch.object(main, "TrayController", return_value=tray),
+            patch.object(main, "PreviewController", return_value=preview),
+            patch.object(main, "NotificationServer", return_value=server),
+            patch.object(main.asyncio, "sleep", new=AsyncMock()),
+        ):
+            await main.run(AppConfig(), force_no_preview=True)
+
+        engine.reset_phone_evidence.assert_called_once_with()
 
 
 if __name__ == "__main__":

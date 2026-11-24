@@ -58,7 +58,6 @@ namespace CongyinReminderMod
                     UnityEngine.Object.Destroy(texture);
                     _textures.Remove(cameraIndex);
                 }
-                _layout.Remove(cameraIndex);
                 _frameRates.Remove(cameraIndex);
                 _lastDecodeWarningAt.Remove(cameraIndex);
                 if (_resizingCamera == cameraIndex)
