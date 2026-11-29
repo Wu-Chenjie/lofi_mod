@@ -811,16 +811,20 @@ git commit -m "docs: expose phone overlap diagnostics"
 
 Expected: all detector tests pass and `git diff --check` prints nothing.
 
-### Task 5: Verify the unchanged native-click route and perform focused acceptance
+### Task 5: Verify and harden the native-click route, then perform focused acceptance
+
+> Quality-review correction: the installed game exposes `ReactionType.Click`. The Mod must resolve `Click` by member name and keep the full fallback policy independently testable.
 
 **Files:**
 
 - Verify only: `CongyinReminderMod/ReminderRoute.cs`
-- Verify only: `CongyinReminderMod/NativeClickReactionBridge.cs`
-- Verify only: `CongyinReminderMod/NativeReactionInvoker.cs`
-- Verify only: `CongyinReminderMod/ReminderPlayer.cs`
+- Modify: `CongyinReminderMod/NativeClickReactionBridge.cs`
+- Modify: `CongyinReminderMod/NativeReactionInvoker.cs`
+- Create: `CongyinReminderMod/ReminderDispatcher.cs`
+- Modify: `CongyinReminderMod/ReminderPlayer.cs`
 - Verify only: `CongyinReminderMod.Tests/ReminderRouteTests.cs`
-- Verify only: `CongyinReminderMod.Tests/NativeReactionInvokerTests.cs`
+- Modify: `CongyinReminderMod.Tests/NativeReactionInvokerTests.cs`
+- Create: `CongyinReminderMod.Tests/ReminderDispatcherTests.cs`
 - Read runtime logs: `detector/logs/detector.log`
 - Read runtime logs: `D:\Program Files (x86)\Steam\steamapps\common\Chill with You Lo-Fi Story\BepInEx\LogOutput.log`
 
@@ -835,7 +839,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 git diff --check
 ```
 
-Expected: every test passes. The route tests still prove that `phone` selects native click while non-slacking behavior does not.
+Expected: every test passes. Route and dispatcher tests prove that `phone` selects native click, native success suppresses legacy feedback, native false/error follows animation → voice → audio, and `away`/`sit_too_long` never attempts native click.
 
 - [ ] **Step 2: Confirm there is no unnecessary Mod code delta**
 
@@ -843,7 +847,7 @@ Expected: every test passes. The route tests still prove that `phone` selects na
 git diff -- CongyinReminderMod CongyinReminderMod.Tests
 ```
 
-Expected: no diff from this feature. `phone` already flows through `NativeClickReactionBridge.TryReact()` to the exact `Bulbul.FacilityClickHeroine.ReactionReady(Normal)` contract; fallback text/audio remains intact.
+Expected: Mod deltas are limited to the intentional `Click` contract correction, pure dispatcher extraction, tests and documentation. There is no detector protocol change: `phone` still flows through `NativeClickReactionBridge.TryReact()` to the exact `Bulbul.FacilityClickHeroine.ReactionReady(Click)` contract, with `Click` resolved by member name rather than assumed from numeric value `0`; fallback text/audio remains intact.
 
 - [ ] **Step 3: Run the focused live reminder acceptance after the combined feature is deployed**
 

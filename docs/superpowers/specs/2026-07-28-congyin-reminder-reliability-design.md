@@ -31,11 +31,12 @@
 
 ## 整体架构
 
-系统保持“检测端 + 本地 WebSocket + BepInEx Mod”边界，新增三个职责明确的组件：
+系统保持“检测端 + 本地 WebSocket + BepInEx Mod”边界，包含四个职责明确的组件：
 
 1. `TrayController`：管理桌面预览可见性、单路摄像头重启、日志目录和检测端退出。托盘回调只向异步主循环发送命令，不直接操作 OpenCV 或摄像头对象。
 2. `CameraManager`：固定管理摄像头 #0/#1、错峰启动、独立重连和显式重启。配置固定索引后不再周期扫描 0…9。
 3. `NativeClickReactionBridge`：只负责安全调用游戏的原生点击反应入口，并向提醒路由返回成功或失败。
+4. `ReminderDispatcher`：用纯回调编排原生点击、动画、语音和音频回退顺序，不依赖 Unity，可独立验证完整分发政策。
 
 数据流如下：
 
@@ -127,20 +128,20 @@ OpenCV 循环同时检查 `WND_PROP_VISIBLE`，不再在用户关闭窗口后通
 本机 `Assembly-CSharp.dll` 已确认真实点击链路：
 
 ```text
-FacilityClickHeroine.ReactionReady(Normal)
+FacilityClickHeroine.ReactionReady(Click)
   → RoomGameManager.PlayHeroineTouchReaction()
   → ScenarioReader.StartClickHeroineReaction()
   → HeroineService.OnStartClickHeroineReaction()
   → HeroineAI.StartHeroineClickReaction()
 ```
 
-Mod 不直接调用 `HeroineAI.StartHeroineClickReaction()`，因为那只切换动画和表情，绕过台词选择及完整结束清理。`NativeClickReactionBridge` 通过反射查找 `Bulbul.FacilityClickHeroine` 实例，找到接收 `ReactionType` 枚举的 `ReactionReady`，以枚举底层值 0（Normal）调用，并读取布尔返回值。
+Mod 不直接调用 `HeroineAI.StartHeroineClickReaction()`，因为那只切换动画和表情，绕过台词选择及完整结束清理。`NativeClickReactionBridge` 通过反射查找 `Bulbul.FacilityClickHeroine` 实例，找到接收 `ReactionType` 枚举的 `ReactionReady`，按名称精确解析并调用 `Click` 成员，再读取布尔返回值。当前安装版本中 `Click=0`、`HeroineSelf=1`；实现不依赖数值 0，以免成员重命名后误调用错误语义。
 
 提醒路由如下：
 
 - `phone` / `lying`：先显示现有文字角标，再尝试原生点击反应；返回 `true` 时不播放额外提示音。
 - `away` / `sit_too_long`：直接显示文字并播放现有自定义音频或双音回退。
-- 找不到类型/实例/方法、返回 `false` 或反射异常：保留文字并播放现有音频回退。
+- 找不到类型/实例/方法/`Click` 成员、返回 `false` 或反射异常：保留文字，并按动画 → 语音 → 本地音频/双音提示顺序回退；语音成功时不再播放额外音频。
 
 原生调用失败日志采用限频，避免游戏处于长期不可反应状态时刷屏。行为引擎现有锁存和冷却继续防止连续打断游戏。
 

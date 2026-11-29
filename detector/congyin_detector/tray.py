@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import queue
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum, auto
 
@@ -75,6 +76,12 @@ class TrayController:
         suffix = status.last_error or "无新画面"
         return f"CAMERA {index}: {suffix[:28]}"
 
+    def _restart_camera_action(self, index: int) -> Callable[[object, object], None]:
+        def restart_camera(_icon: object, _item: object) -> None:
+            self.commands.request(TrayCommand(TrayAction.RESTART_CAMERA, index))
+
+        return restart_camera
+
     def start(self) -> bool:
         try:
             import pystray
@@ -86,9 +93,7 @@ class TrayController:
             camera_items = [
                 pystray.MenuItem(
                     lambda _item, index=index: self._camera_text(index),
-                    lambda _icon, _item, index=index: self.commands.request(
-                        TrayCommand(TrayAction.RESTART_CAMERA, index)
-                    ),
+                    self._restart_camera_action(index),
                 )
                 for index in self.camera_indexes
             ]

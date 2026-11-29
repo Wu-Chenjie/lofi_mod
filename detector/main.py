@@ -6,8 +6,11 @@ import logging
 import os
 import platform
 import subprocess
+import sys
+import threading
 import time
-from contextlib import suppress
+from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack, suppress
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
@@ -22,11 +25,12 @@ from congyin_detector.behavior import (
 )
 from congyin_detector.camera_manager import CameraManager, CameraStatus
 from congyin_detector.capture import probe_cameras
-from congyin_detector.config import AppConfig, load_config
+from congyin_detector.config import AppConfig, VideoStreamConfig, load_config
 from congyin_detector.inference import (
     InferenceResult,
     VisionInference,
     draw_debug,
+    draw_preview_diagnostics,
 )
 from congyin_detector.notifier import NotificationServer
 from congyin_detector.preview import PreviewController
@@ -34,10 +38,87 @@ from congyin_detector.protocol import state_message
 from congyin_detector.recorder import EventRecorder
 from congyin_detector.scheduler import InferenceScheduler
 from congyin_detector.tray import TrayAction, TrayController
-from congyin_detector.video_stream import encode_camera_frame
+from congyin_detector.video_stream import (
+    LatestFrameBuffer,
+    LatestFrameRateLimiter,
+    encode_camera_frame,
+)
 
 
 log = logging.getLogger("congyin")
+PREVIEW_CAMERA_HEIGHT = 300
+PREVIEW_DIAGNOSTIC_HEIGHT = 180
+PREVIEW_MIN_PANEL_WIDTH = 320
+
+
+class StreamTaskFailureLogLimiter:
+    def __init__(self, interval_sec: float = 30.0) -> None:
+        self.interval_sec = interval_sec
+        self._last_logged_at = float("-inf")
+
+    def failed(self, now: float) -> bool:
+        if now - self._last_logged_at < self.interval_sec:
+            return False
+        self._last_logged_at = now
+        return True
+
+    def succeeded(self) -> None:
+        self._last_logged_at = float("-inf")
+
+
+def main_loop_sleep_seconds(
+    *,
+    has_new_frames: bool,
+    video_stream_enabled: bool,
+    has_stream_clients: bool,
+    has_active_cameras: bool,
+    has_pending_stream_work: bool,
+) -> float:
+    if has_new_frames or (
+        video_stream_enabled
+        and has_stream_clients
+        and (has_active_cameras or has_pending_stream_work)
+    ):
+        return 0.01
+    return 0.05
+
+
+async def stream_camera_batch(
+    frames: dict[int, np.ndarray],
+    config: VideoStreamConfig,
+    broadcast_binary: Callable[[bytes], Awaitable[None]],
+) -> dict[int, str]:
+    """Encode a read-only frame snapshot concurrently, then broadcast successes."""
+    camera_indexes = list(frames)
+    encoded = await asyncio.gather(
+        *(
+            asyncio.to_thread(
+                encode_camera_frame,
+                camera_index,
+                frames[camera_index],
+                config,
+            )
+            for camera_index in camera_indexes
+        ),
+        return_exceptions=True,
+    )
+    failures: dict[int, str] = {}
+    first_broadcast_failure: Exception | None = None
+    for camera_index, payload in zip(camera_indexes, encoded, strict=True):
+        if isinstance(payload, BaseException):
+            failures[camera_index] = str(payload)
+            continue
+        if payload is None:
+            failures[camera_index] = "JPEG encoder returned no payload"
+            continue
+        try:
+            await broadcast_binary(payload)
+        except Exception as exc:
+            if first_broadcast_failure is None:
+                first_broadcast_failure = exc
+    if first_broadcast_failure is not None:
+        raise first_broadcast_failure
+    return failures
 
 
 def build_engine(config: AppConfig) -> BehaviorEngine:
@@ -49,6 +130,8 @@ def build_engine(config: AppConfig) -> BehaviorEngine:
         phone_strong_vote_ratio=behavior.phone_strong_vote_ratio,
         phone_weak_sec=behavior.phone_weak_sec,
         phone_weak_vote_ratio=behavior.phone_weak_vote_ratio,
+        phone_overlap_sec=behavior.phone_overlap_sec,
+        phone_overlap_vote_ratio=behavior.phone_overlap_vote_ratio,
         lying_sec=behavior.lying_sec,
         away_sec=behavior.away_sec,
         sit_too_long_sec=behavior.sit_too_long_sec,
@@ -74,35 +157,48 @@ def draw_preview_mosaic(
         age = status.frame_age_sec if status is not None else 0.0
         metrics = f"age={age:.1f}s model={model_fps:.1f}fps"
         if phone_progress is not None:
+            overlap = phone_progress.overlap
             strong = phone_progress.strong
             weak = phone_progress.weak
             metrics += (
+                f" O={overlap.elapsed_sec:.1f}/{overlap.duration_sec:.1f}s"
+                f" {overlap.vote_ratio:.1%}/{overlap.required_vote_ratio:.1%}"
                 f" S={strong.elapsed_sec:.1f}/{strong.duration_sec:.1f}s"
-                f" {strong.vote_ratio:.0%}/{strong.required_vote_ratio:.0%}"
+                f" {strong.vote_ratio:.1%}/{strong.required_vote_ratio:.1%}"
                 f" W={weak.elapsed_sec:.1f}/{weak.duration_sec:.1f}s"
-                f" {weak.vote_ratio:.0%}/{weak.required_vote_ratio:.0%}"
+                f" {weak.vote_ratio:.1%}/{weak.required_vote_ratio:.1%}"
             )
             if phone_progress.latched:
                 metrics += " LATCH"
-        panel = draw_debug(result, state, metrics)
-        cv2.putText(
+        panel = draw_debug(result, state, "", diagnostics=False)
+        scale = PREVIEW_CAMERA_HEIGHT / panel.shape[0]
+        camera_panel = cv2.resize(
             panel,
+            (max(1, round(panel.shape[1] * scale)), PREVIEW_CAMERA_HEIGHT),
+            interpolation=cv2.INTER_AREA,
+        )
+        panel_width = max(camera_panel.shape[1], PREVIEW_MIN_PANEL_WIDTH)
+        if camera_panel.shape[1] < panel_width:
+            centered_camera = np.zeros(
+                (PREVIEW_CAMERA_HEIGHT, panel_width, 3), dtype=camera_panel.dtype
+            )
+            left = (panel_width - camera_panel.shape[1]) // 2
+            centered_camera[:, left : left + camera_panel.shape[1]] = camera_panel
+            camera_panel = centered_camera
+        diagnostics = np.zeros(
+            (PREVIEW_DIAGNOSTIC_HEIGHT, panel_width, 3), dtype=camera_panel.dtype
+        )
+        draw_preview_diagnostics(diagnostics, result, state, metrics)
+        cv2.putText(
+            diagnostics,
             f"CAMERA {camera_index}",
-            (16, 110),
+            (16, diagnostics.shape[0] - 12),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.7,
+            0.55,
             (80, 255, 255),
             2,
         )
-        target_height = 300
-        scale = target_height / panel.shape[0]
-        panels.append(
-            cv2.resize(
-                panel,
-                (max(1, round(panel.shape[1] * scale)), target_height),
-                interpolation=cv2.INTER_AREA,
-            )
-        )
+        panels.append(cv2.vconcat([camera_panel, diagnostics]))
     if not panels:
         return None
     mosaic = cv2.hconcat(panels)
@@ -120,9 +216,9 @@ async def run(
     config: AppConfig,
     force_no_preview: bool = False,
     log_dir: Path | None = None,
+    game_closed: threading.Event | None = None,
 ) -> None:
     engine = build_engine(config)
-    inference = VisionInference(config.model, config.behavior)
     started = time.monotonic()
     manager = CameraManager(config.camera)
     scheduler = InferenceScheduler(config.model.target_fps)
@@ -130,7 +226,11 @@ async def run(
     last_sequences: dict[int, int] = {}
     latest_frames: dict[int, np.ndarray] = {}
     last_results: dict[int, InferenceResult] = {}
-    last_streamed: dict[int, float] = {}
+    stream_limiter = LatestFrameRateLimiter(config.video_stream.fps)
+    stream_buffer = LatestFrameBuffer()
+    stream_task: asyncio.Task[dict[int, str]] | None = None
+    stream_task_failure_logs = StreamTaskFailureLogLimiter()
+    last_encode_failure_logged: dict[int, float] = {}
     detector_available = False
     inference_task: asyncio.Task[
         tuple[float, dict[int, InferenceResult], dict[int, int]]
@@ -140,6 +240,7 @@ async def run(
     previous_active_indexes: set[int] = set()
     last_tray_status_at = float("-inf")
     last_valid_result_at = float("-inf")
+    next_preview_at = 0.0
     last_completed_at = float("-inf")
     model_fps = 0.0
     stop_requested = False
@@ -203,13 +304,33 @@ async def run(
         handle_control,
         server_status,
     )
+
+    async def cancel_streaming() -> None:
+        nonlocal stream_task
+        if stream_task is None:
+            return
+        stream_task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await stream_task
+        stream_task = None
+
     try:
-        await manager.start_all()
-        log.info("固定摄像头已启动: %s", config.camera.indexes)
-        tray.start()
-        async with server:
+        async with AsyncExitStack() as resources:
+            # Claim the listening port before two concurrent launches can open the cameras.
+            await resources.enter_async_context(server)
+            resources.push_async_callback(cancel_streaming)
+            if game_closed is not None and game_closed.is_set():
+                return
+            inference = VisionInference(config.model, config.behavior)
+            if game_closed is not None and game_closed.is_set():
+                return
+            await manager.start_all()
+            log.info("固定摄像头已启动: %s", config.camera.indexes)
+            tray.start()
             await server.broadcast(state_message("focus", 0))
             while not stop_requested and not preview.exit_requested:
+                if game_closed is not None and game_closed.is_set():
+                    break
                 now = time.monotonic()
 
                 for camera_index, restart_task in list(restart_tasks.items()):
@@ -223,9 +344,33 @@ async def run(
                         log.info("已重启摄像头 #%s", camera_index)
                     restart_tasks.pop(camera_index, None)
 
+                if stream_task is not None and stream_task.done():
+                    try:
+                        failures = await stream_task
+                    except Exception:
+                        if stream_task_failure_logs.failed(time.monotonic()):
+                            log.exception("Camera video stream task failed")
+                    else:
+                        stream_task_failure_logs.succeeded()
+                        failure_now = time.monotonic()
+                        for camera_index, reason in failures.items():
+                            last_logged = last_encode_failure_logged.get(
+                                camera_index, float("-inf")
+                            )
+                            if failure_now - last_logged < 30:
+                                continue
+                            log.warning(
+                                "Camera #%s video frame dropped: %s",
+                                camera_index,
+                                reason,
+                            )
+                            last_encode_failure_logged[camera_index] = failure_now
+                    stream_task = None
+
                 for command in tray.commands.drain():
                     if command.action is TrayAction.SHOW_PREVIEW:
                         preview.show()
+                        next_preview_at = 0.0
                     elif command.action is TrayAction.HIDE_PREVIEW:
                         preview.hide()
                     elif (
@@ -242,6 +387,9 @@ async def run(
                         last_sequences.pop(camera_index, None)
                         latest_frames.pop(camera_index, None)
                         last_results.pop(camera_index, None)
+                        stream_limiter.forget(camera_index)
+                        stream_buffer.discard(camera_index)
+                        last_encode_failure_logged.pop(camera_index, None)
                         restart_tasks[camera_index] = manager.restart_in_background(
                             camera_index
                         )
@@ -277,7 +425,13 @@ async def run(
                 active_set = set(active_indexes)
                 lost_indexes = previous_active_indexes - active_set
                 if lost_indexes:
+                    for camera_index in lost_indexes:
+                        stream_limiter.forget(camera_index)
+                        stream_buffer.discard(camera_index)
+                        last_encode_failure_logged.pop(camera_index, None)
+                if previous_active_indexes != active_set:
                     engine.reset_phone_evidence()
+                if lost_indexes:
                     log.warning(
                         "摄像头画面中断，已清空手机证据窗口: %s",
                         sorted(lost_indexes),
@@ -291,27 +445,22 @@ async def run(
                     engine.mark_unavailable()
                     log.warning("当前没有可用摄像头画面")
 
-                if config.video_stream.enabled and server.has_clients and new_frames:
-                    stream_jobs = []
+                if config.video_stream.enabled and server.has_clients:
                     for camera_index, frame in new_frames.items():
-                        if now - last_streamed.get(camera_index, float("-inf")) < (
-                            1 / config.video_stream.fps
-                        ):
-                            continue
-                        last_streamed[camera_index] = now
-                        stream_jobs.append(
-                            asyncio.to_thread(
-                                encode_camera_frame,
-                                camera_index,
-                                frame,
-                                config.video_stream,
+                        if camera_index in active_set:
+                            stream_buffer.put(camera_index, frame)
+                    if stream_task is None:
+                        selected = stream_buffer.take_ready(stream_limiter, now)
+                        if selected:
+                            stream_task = asyncio.create_task(
+                                stream_camera_batch(
+                                    selected,
+                                    config.video_stream,
+                                    server.broadcast_binary,
+                                )
                             )
-                        )
-                    if stream_jobs:
-                        payloads = await asyncio.gather(*stream_jobs)
-                        for payload in payloads:
-                            if payload is not None:
-                                await server.broadcast_binary(payload)
+                else:
+                    stream_buffer.clear()
 
                 if inference_task is not None and inference_task.done():
                     try:
@@ -392,7 +541,8 @@ async def run(
                             )
                         )
 
-                if preview.visible and last_results:
+                if preview.visible and last_results and now >= next_preview_at:
+                    next_preview_at = now + 1 / config.model.target_fps
                     shown = draw_preview_mosaic(
                         {
                             index: result
@@ -406,7 +556,15 @@ async def run(
                     )
                     if shown is not None:
                         preview.render(shown)
-                await asyncio.sleep(0.01 if new_frames else 0.05)
+                await asyncio.sleep(
+                    main_loop_sleep_seconds(
+                        has_new_frames=bool(new_frames),
+                        video_stream_enabled=config.video_stream.enabled,
+                        has_stream_clients=server.has_clients,
+                        has_active_cameras=bool(active_indexes),
+                        has_pending_stream_work=stream_task is not None,
+                    )
+                )
     finally:
         if inference_task is not None:
             inference_task.cancel()
@@ -452,7 +610,23 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--no-preview", action="store_true", help="不显示摄像头调试窗口")
     parser.add_argument("--list-cameras", action="store_true", help="列出可读取的摄像头序号")
+    parser.add_argument("--game-port", type=int, help=argparse.SUPPRESS)
     return parser.parse_args()
+
+
+def watch_game_pipe(fd: int) -> threading.Event:
+    closed = threading.Event()
+
+    def wait_for_close() -> None:
+        try:
+            os.read(fd, 1)
+        except OSError:
+            log.debug("游戏进程管道已断开", exc_info=True)
+        finally:
+            closed.set()
+
+    threading.Thread(target=wait_for_close, name="game-lifetime", daemon=True).start()
+    return closed
 
 
 def main() -> None:
@@ -463,7 +637,14 @@ def main() -> None:
     if args.list_cameras:
         print("可用摄像头:", probe_cameras())
         return
-    asyncio.run(run(load_config(config_path), args.no_preview, log_dir))
+    config = load_config(config_path)
+    game_closed = None
+    if args.game_port is not None:
+        if args.game_port != config.server.port:
+            log.error("Mod 连接端口 %s 与检测端配置 %s 不一致", args.game_port, config.server.port)
+            return
+        game_closed = watch_game_pipe(sys.stdin.fileno())
+    asyncio.run(run(config, args.no_preview, log_dir, game_closed))
 
 
 if __name__ == "__main__":

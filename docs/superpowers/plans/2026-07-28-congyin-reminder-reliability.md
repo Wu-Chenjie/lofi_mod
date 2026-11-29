@@ -4,7 +4,7 @@
 
 **Goal:** 让双摄像头检测端可由托盘安全管理，提高胸口/脸前玩手机的召回率，并让 `phone`/`lying` 在可用时触发聪音原生点击反馈而不影响外接键盘。
 
-**Architecture:** 检测端继续通过本机 WebSocket 与 BepInEx Mod 通信，但把摄像头、托盘、预览和推理调度拆成独立组件；两路画面一次批量执行 Detect、一次批量执行 Pose，并在单路画面内生成强/弱手机证据。Mod 用纯反射调用器验证 `FacilityClickHeroine.ReactionReady(Normal)`，Unity 适配层负责查找场景实例，提醒路由在调用失败时回退到现有音频。
+**Architecture:** 检测端继续通过本机 WebSocket 与 BepInEx Mod 通信，但把摄像头、托盘、预览和推理调度拆成独立组件；两路画面一次批量执行 Detect、一次批量执行 Pose，并在单路画面内生成强/弱手机证据。Mod 用纯反射调用器验证 `FacilityClickHeroine.ReactionReady(Click)`，并按名称确认参数枚举存在 `Click` 成员；Unity 适配层负责查找场景实例，提醒路由在调用失败时回退到现有音频。
 
 **Tech Stack:** Python 3.12、Pydantic 2、OpenCV、Ultralytics YOLO11/YOLOv8 Pose、PyTorch CUDA、pystray/Pillow、C# netstandard2.1、BepInEx 5、Unity Mono、PowerShell。
 
@@ -31,7 +31,7 @@
 
 - Create `CongyinReminderMod/ReminderRoute.cs`: pure routing rule that limits native feedback to `phone` and `lying`.
 - Create `CongyinReminderMod/NativeReactionInvoker.cs`: pure reflection validation and invocation of a one-enum-argument bool method.
-- Create `CongyinReminderMod/NativeClickReactionBridge.cs`: resolve the game type and live Unity instance, invoke Normal reaction, and rate-limit failures.
+- Create `CongyinReminderMod/NativeClickReactionBridge.cs`: resolve the game type and live Unity instance, invoke the named Click reaction, and rate-limit failures.
 - Modify `CongyinReminderMod/ReminderPlayer.cs`: show text first, use native reaction when eligible, and retain audio fallback.
 - Modify `CongyinReminderMod/ModSettings.cs`: add a debug-hotkey master switch defaulting to false.
 - Modify `CongyinReminderMod/Plugin.cs`: avoid polling F8/F9 unless debug hotkeys are enabled.
@@ -1021,16 +1021,16 @@ public sealed class ReminderRouteTests
 
 - [ ] **Step 3: Write failing reflection contract tests**
 
-Create a fake facility with `bool ReactionReady(FakeReactionType)` and record the received enum. Verify Normal value `0`, true/false propagation, rejection of a wrong signature, and conversion of a thrown target exception into `false` plus a non-empty error string.
+Create a fake facility with `bool ReactionReady(FakeReactionType)` and record the received enum. Verify the named `Click` member, true/false propagation, rejection when the enum lacks `Click` even if another member has value `0`, rejection of a wrong signature, and conversion of a thrown target exception into `false` plus a non-empty error string.
 
 ```csharp
 [Fact]
-public void InvokesReactionReadyWithNormalEnumValue()
+public void InvokesReactionReadyWithClickEnumMember()
 {
     var target = new FakeFacility { Result = true };
     var accepted = NativeReactionInvoker.TryInvoke(target.GetType(), target, out var error);
     Assert.True(accepted);
-    Assert.Equal(FakeReactionType.Normal, target.Received);
+    Assert.Equal(FakeReactionType.Click, target.Received);
     Assert.Equal(string.Empty, error);
 }
 ```
@@ -1047,7 +1047,7 @@ Expected: compilation failure for missing linked files/types.
 
 `ReminderRoute.ShouldTryNativeClick` returns true only for ordinal string equality with `phone` or `lying`.
 
-`NativeReactionInvoker.TryInvoke(Type facilityType, object target, out string error)` selects exactly one instance method named `ReactionReady` whose return type is `bool` and whose single parameter is an enum. It constructs `Enum.ToObject(parameterType, 0)`, invokes the method, and returns the bool result. Missing/ambiguous method, null result and invocation exceptions return false; exceptions unwrap `TargetInvocationException.InnerException` into `error`.
+`NativeReactionInvoker.TryInvoke(Type facilityType, object target, out string error)` selects exactly one instance method named `ReactionReady` whose return type is `bool` and whose single parameter is an enum. It requires an ordinally named `Click` member, parses that member by name, invokes the method, and returns the bool result. A missing `Click` member is rejected even if another member has underlying value `0`. Missing/ambiguous methods, enum parsing failures, null results and invocation exceptions return false; exceptions unwrap `TargetInvocationException.InnerException` into `error`.
 
 - [ ] **Step 6: Run C# contract tests**
 

@@ -1,48 +1,66 @@
 using System;
-using System.Linq;
 using System.Reflection;
 
 namespace CongyinReminderMod
 {
-    internal static class NativeReactionInvoker
+    internal sealed class NativeReactionInvoker
     {
-        public static bool TryInvoke(Type facilityType, object target, out string error)
+        private readonly MethodInfo _method;
+        private readonly object[] _arguments;
+        public Type FacilityType { get; }
+
+        private NativeReactionInvoker(Type facilityType, MethodInfo method, object click)
         {
+            FacilityType = facilityType;
+            _method = method;
+            _arguments = new[] { click };
+        }
+
+        public static NativeReactionInvoker? Resolve(Type facilityType, out string error)
+        {
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            MethodInfo? match = null;
+            object? click = null;
+            foreach (var method in facilityType.GetMethods(flags))
+            {
+                if (method.Name != "ReactionReady" || method.ReturnType != typeof(bool) || method.ContainsGenericParameters)
+                    continue;
+
+                var parameters = method.GetParameters();
+                if (parameters.Length != 1 || !parameters[0].ParameterType.IsEnum)
+                    continue;
+
+                var enumType = parameters[0].ParameterType;
+                if (!Enum.IsDefined(enumType, "Click"))
+                    continue;
+                if (match != null)
+                {
+                    error = "ReactionReady(Click) 签名不唯一";
+                    return null;
+                }
+                match = method;
+                click = Enum.Parse(enumType, "Click");
+            }
+
+            if (match == null)
+            {
+                error = "找不到含 Click 枚举成员的 bool ReactionReady(enum)";
+                return null;
+            }
             error = string.Empty;
+            return new NativeReactionInvoker(facilityType, match, click!);
+        }
+
+        public bool TryInvoke(object target, out string error)
+        {
             try
             {
-                var methods = facilityType
-                    .GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
-                    .Where(candidate =>
-                    {
-                        if (candidate.Name != "ReactionReady" || candidate.ReturnType != typeof(bool))
-                            return false;
-                        var parameters = candidate.GetParameters();
-                        return parameters.Length == 1 && parameters[0].ParameterType.IsEnum;
-                    })
-                    .ToArray();
-                if (methods.Length != 1)
-                {
-                    error = methods.Length == 0
-                        ? "找不到 bool ReactionReady(enum)"
-                        : "ReactionReady(enum) 签名不唯一";
-                    return false;
-                }
-
-                var parameterType = methods[0].GetParameters()[0].ParameterType;
-                var normal = Enum.ToObject(parameterType, 0);
-                var result = methods[0].Invoke(target, new[] { normal });
-                if (result is bool accepted)
-                    return accepted;
-                error = "ReactionReady 返回了空值或非 bool 值";
-                return false;
+                error = string.Empty;
+                return (bool)_method.Invoke(target, _arguments)!;
             }
-            catch (Exception exception)
+            catch (TargetInvocationException exception)
             {
-                var unwrapped = exception is TargetInvocationException invocation && invocation.InnerException != null
-                    ? invocation.InnerException
-                    : exception;
-                error = unwrapped.Message;
+                error = (exception.InnerException ?? exception).Message;
                 return false;
             }
         }

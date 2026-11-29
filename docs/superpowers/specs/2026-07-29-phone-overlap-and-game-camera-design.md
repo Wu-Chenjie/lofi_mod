@@ -16,7 +16,7 @@
 ## 目标
 
 1. 同一路摄像头画面中，手机与主人体主体明显重叠约 2 秒后触发一次 `phone` 事件。
-2. Mod 收到 `phone` 后模拟点击聪音，调用游戏原生 `FacilityClickHeroine.ReactionReady(Normal)`。
+2. Mod 收到 `phone` 后模拟点击聪音，调用游戏原生 `FacilityClickHeroine.ReactionReady(Click)`；调用器必须按名称确认 `Click` 枚举成员，不能仅假定底层值 0 的语义。
 3. 保留现有手腕/低头强证据和弱证据作为遮挡、侧面角度下的备用通道。
 4. 游戏内每路摄像头窗口能够独立拖动，并通过右下角手柄按 16:9 独立缩放。
 5. 游戏内摄像头视频目标传输帧率提升至 24 FPS，行为推理继续保持 5 FPS。
@@ -96,10 +96,10 @@ Mod 的提醒路由保持现有顺序：
 收到 phone 事件
   → 显示现有文字角标
   → NativeClickReactionBridge.TryReact()
-  → FacilityClickHeroine.ReactionReady(Normal)
+  → FacilityClickHeroine.ReactionReady(Click)
 ```
 
-原生入口返回 `true` 时不播放额外提示音。找不到类型、方法或场景实例，反射调用抛出异常，或者 `ReactionReady` 返回 `false` 时，不直接调用更深层的 `HeroineAI`，而是保留文字并播放现有提示音回退。失败日志继续限频。
+`ReminderPlayer` 在显示文字和记录事件后，把反馈编排交给无 Unity 依赖的 `ReminderDispatcher`。原生入口返回 `true` 时不播放额外提示；找不到类型、方法、场景实例或名为 `Click` 的枚举成员，反射调用抛出异常，或者 `ReactionReady` 返回 `false` 时，不直接调用更深层的 `HeroineAI`，而是按动画 → 语音 → 本地音频/双音提示顺序回退；语音成功时不再播放音频。失败日志继续限频。
 
 ## 游戏内摄像头窗口
 

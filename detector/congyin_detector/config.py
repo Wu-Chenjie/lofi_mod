@@ -72,6 +72,10 @@ class BehaviorConfig(StrictModel):
     phone_weak_sec: float = Field(18, gt=0)
     phone_strong_vote_ratio: float = Field(0.70, gt=0, le=1)
     phone_weak_vote_ratio: float = Field(0.80, gt=0, le=1)
+    phone_overlap_sec: float = Field(2, gt=0)
+    phone_overlap_vote_ratio: float = Field(0.80, gt=0, le=1)
+    phone_overlap_area_ratio: float = Field(0.35, gt=0, le=1)
+    phone_overlap_upper_body_ratio: float = Field(0.80, gt=0, le=1)
     lying_sec: float = Field(20, gt=0)
     away_sec: float = Field(300, gt=0)
     sit_too_long_sec: float = Field(3000, gt=0)
@@ -112,7 +116,7 @@ class ServerConfig(StrictModel):
 
 class VideoStreamConfig(StrictModel):
     enabled: bool = True
-    fps: float = Field(5, ge=1, le=15)
+    fps: float = Field(24, ge=1, le=30)
     jpeg_quality: int = Field(72, ge=30, le=95)
     max_width: int = Field(640, ge=160, le=1280)
 

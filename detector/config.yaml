@@ -25,6 +25,10 @@ behavior:
   phone_weak_sec: 18
   phone_strong_vote_ratio: 0.70
   phone_weak_vote_ratio: 0.80
+  phone_overlap_sec: 2
+  phone_overlap_vote_ratio: 0.80
+  phone_overlap_area_ratio: 0.35
+  phone_overlap_upper_body_ratio: 0.80
   lying_sec: 20
   away_sec: 300
   sit_too_long_sec: 3000
@@ -47,7 +51,7 @@ server:
 
 video_stream:
   enabled: true
-  fps: 5
+  fps: 24
   jpeg_quality: 72
   max_width: 640
 

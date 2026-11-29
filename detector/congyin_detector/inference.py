@@ -7,8 +7,6 @@ from typing import Any
 
 import cv2
 import numpy as np
-import torch
-from ultralytics import YOLO
 
 from .behavior import Observation
 from .config import BehaviorConfig, ModelConfig
@@ -34,6 +32,52 @@ class Box:
         return hypot(self.x2 - self.x1, self.y2 - self.y1)
 
 
+@dataclass(frozen=True, slots=True)
+class PhoneOverlapEvidence:
+    hit: bool
+    ratio: float
+    confidence: float
+
+
+def phone_body_overlap(
+    phones: list[Box],
+    person: Box,
+    area_ratio_threshold: float,
+    upper_body_ratio: float,
+) -> PhoneOverlapEvidence:
+    max_ratio = 0.0
+    selected_ratio = 0.0
+    selected_confidence = 0.0
+    hit = False
+    upper_body_bottom = person.y1 + (person.y2 - person.y1) * upper_body_ratio
+
+    for phone in phones:
+        phone_width = phone.x2 - phone.x1
+        phone_height = phone.y2 - phone.y1
+        if phone_width <= 0 or phone_height <= 0:
+            continue
+        phone_area = phone_width * phone_height
+        overlap_width = max(0.0, min(person.x2, phone.x2) - max(person.x1, phone.x1))
+        overlap_height = max(0.0, min(person.y2, phone.y2) - max(person.y1, phone.y1))
+        ratio = overlap_width * overlap_height / phone_area
+        max_ratio = max(max_ratio, ratio)
+
+        center_x, center_y = phone.center
+        valid = (
+            person.x1 <= center_x <= person.x2
+            and center_y <= upper_body_bottom
+            and ratio >= area_ratio_threshold
+        )
+        if valid and ratio > selected_ratio:
+            hit = True
+            selected_ratio = ratio
+            selected_confidence = phone.confidence
+
+    if not hit:
+        return PhoneOverlapEvidence(False, max_ratio, 0.0)
+    return PhoneOverlapEvidence(True, max_ratio, selected_confidence)
+
+
 @dataclass(slots=True)
 class InferenceResult:
     observation: Observation
@@ -41,12 +85,17 @@ class InferenceResult:
     person_box: Box | None
     phone_boxes: list[Box]
     keypoints: np.ndarray | None
+    phone_overlap_ratio: float
 
 
 class VisionInference:
     """使用 Ultralytics 的 COCO detect + pose 模型，不维护自定义推理轮子。"""
 
     def __init__(self, model: ModelConfig, behavior: BehaviorConfig) -> None:
+        import torch
+        from ultralytics import YOLO
+        from ultralytics.cfg import DEFAULT_CFG_DICT
+
         self.config = model
         self.behavior = behavior
         self.detect_model = YOLO(model.detect)
@@ -56,11 +105,16 @@ class VisionInference:
             if model.device == "auto"
             else model.device
         )
-        self.half = self.device != "cpu"
+        use_fp16 = self.device != "cpu"
+        self._precision = (
+            {"quantize": 16 if use_fp16 else None}
+            if "quantize" in DEFAULT_CFG_DICT
+            else {"half": use_fp16}
+        )
         log.info(
             "推理设备: %s (%s)，Detect=%s，Pose=%s",
             self.device,
-            "FP16" if self.half else "FP32",
+            "FP16" if use_fp16 else "FP32",
             model.detect,
             model.pose,
         )
@@ -81,16 +135,16 @@ class VisionInference:
             conf=self.config.detect_confidence,
             classes=[0, 67],
             device=self.device,
-            half=self.half,
             verbose=False,
+            **self._precision,
         )
         pose_results = self.pose_model.predict(
             source=sources,
             imgsz=self.config.pose_image_size,
             conf=self.config.pose_confidence,
             device=self.device,
-            half=self.half,
             verbose=False,
+            **self._precision,
         )
         return {
             camera_index: self._build_result(frame, timestamp, detect, pose)
@@ -105,10 +159,11 @@ class VisionInference:
         person_boxes: list[Box] = []
         phone_boxes: list[Box] = []
         if detect_result.boxes is not None:
-            for raw in detect_result.boxes:
-                class_id = int(raw.cls.item())
-                coords = raw.xyxy[0].cpu().tolist()
-                box = Box(*coords, float(raw.conf.item()))
+            boxes = detect_result.boxes.cpu()
+            for coords, confidence, class_id in zip(
+                boxes.xyxy.tolist(), boxes.conf.tolist(), boxes.cls.tolist(), strict=True
+            ):
+                box = Box(*coords, confidence)
                 if class_id == 0:
                     person_boxes.append(box)
                 elif class_id == 67:
@@ -123,9 +178,20 @@ class VisionInference:
         phone_strong = False
         phone_weak = False
         phone_near_hand = False
+        phone_conf = 0.0
         head_down = False
         lying_pose = False
         confidence = person_box.confidence if person_box else 0.0
+        overlap = PhoneOverlapEvidence(False, 0.0, 0.0)
+        if person_box is not None:
+            overlap = phone_body_overlap(
+                phone_boxes,
+                person_box,
+                self.behavior.phone_overlap_area_ratio,
+                self.behavior.phone_overlap_upper_body_ratio,
+            )
+            if overlap.hit:
+                confidence = min(confidence, overlap.confidence)
         if person_box is not None and keypoints is not None:
             phone_strong, phone_weak, phone_near_hand, phone_conf = self._classify_phone(
                 phone_boxes, person_box, keypoints
@@ -138,11 +204,32 @@ class VisionInference:
         observation = Observation(
             timestamp=timestamp,
             person_present=person_box is not None,
+            phone_body_overlap=overlap.hit,
+            phone_overlap_confidence=(
+                max(0.0, min(1.0, person_box.confidence, overlap.confidence))
+                if person_box is not None and overlap.hit
+                else 0.0
+            ),
             phone_near_hand=phone_near_hand,
             head_down=head_down,
             phone_strong=phone_strong,
+            phone_strong_confidence=(
+                max(0.0, min(1.0, person_box.confidence, phone_conf))
+                if person_box is not None and phone_strong
+                else 0.0
+            ),
             phone_weak=phone_weak,
+            phone_weak_confidence=(
+                max(0.0, min(1.0, person_box.confidence, phone_conf))
+                if person_box is not None and phone_weak
+                else 0.0
+            ),
             lying_pose=lying_pose,
+            lying_confidence=(
+                max(0.0, min(1.0, person_box.confidence))
+                if person_box is not None and lying_pose
+                else 0.0
+            ),
             confidence=max(0.0, min(1.0, confidence)),
         )
         return InferenceResult(
@@ -151,6 +238,7 @@ class VisionInference:
             person_box=person_box,
             phone_boxes=phone_boxes,
             keypoints=keypoints,
+            phone_overlap_ratio=overlap.ratio,
         )
 
     @staticmethod
@@ -265,7 +353,81 @@ class VisionInference:
         return horizontal > 1 and vertical / horizontal < self.behavior.lying_torso_ratio
 
 
-def draw_debug(result: InferenceResult, state: str, metrics: str = "") -> np.ndarray:
+def _debug_lines(result: InferenceResult, state: str) -> tuple[str, str]:
+    flags = result.observation
+    wrists_visible = result.keypoints is not None and any(
+        VisionInference._valid_point(result.keypoints, index) is not None
+        for index in (9, 10)
+    )
+    first_line = (
+        f"{state.upper()} person={int(flags.person_present)} "
+        f"phone={int(bool(result.phone_boxes))} wrist={int(wrists_visible)} "
+        f"head_down={int(flags.head_down)}"
+    )
+    second_line = (
+        f"phone_overlap={int(flags.phone_body_overlap)} "
+        f"ratio={result.phone_overlap_ratio:.1%} "
+        f"strong={int(flags.phone_strong)} weak={int(flags.phone_weak)} "
+        f"lying={int(flags.lying_pose)}"
+    )
+    return first_line, second_line
+
+
+def draw_preview_diagnostics(
+    frame: np.ndarray, result: InferenceResult, state: str, metrics: str
+) -> None:
+    first_line, second_line = _debug_lines(result, state)
+    state_line, wrist_line = first_line.split(" wrist=", maxsplit=1)
+    overlap_line, behavior_line = second_line.split(" strong=", maxsplit=1)
+    metric_lines = [metrics.split(" O=", maxsplit=1)[0]]
+    window_metrics = metrics[len(metric_lines[0]) :]
+    if window_metrics.endswith(" LATCH"):
+        metric_lines[0] += " LATCH"
+        window_metrics = window_metrics.removesuffix(" LATCH")
+    for prefix in ("O=", "S=", "W="):
+        marker = f" {prefix}"
+        if marker not in window_metrics:
+            continue
+        after_marker = window_metrics.split(marker, maxsplit=1)[1]
+        next_markers = [
+            after_marker.find(f" {next_prefix}")
+            for next_prefix in ("O=", "S=", "W=")
+            if f" {next_prefix}" in after_marker
+        ]
+        end = min(next_markers) if next_markers else len(after_marker)
+        metric_lines.append(f"{prefix}{after_marker[:end]}")
+
+    lines = [
+        state_line,
+        f"wrist={wrist_line}",
+        overlap_line,
+        f"strong={behavior_line}",
+        *metric_lines,
+    ]
+    font_scale = 0.45
+    text_margin = 16
+    line_height = max(
+        cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 1)[0][1]
+        for line in lines
+    ) + 8
+    for index, line in enumerate(lines):
+        cv2.putText(
+            frame,
+            line,
+            (text_margin, 8 + line_height * (index + 1) - 5),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            font_scale,
+            (255, 255, 255),
+            1,
+        )
+
+
+def draw_debug(
+    result: InferenceResult,
+    state: str,
+    metrics: str = "",
+    diagnostics: bool = True,
+) -> np.ndarray:
     frame = result.frame.copy()
     if result.person_box:
         box = result.person_box
@@ -284,20 +446,9 @@ def draw_debug(result: InferenceResult, state: str, metrics: str = "") -> np.nda
         for x, y, confidence in result.keypoints:
             if confidence >= 0.25:
                 cv2.circle(frame, (int(x), int(y)), 3, (255, 180, 0), -1)
-    flags = result.observation
-    wrists_visible = result.keypoints is not None and any(
-        VisionInference._valid_point(result.keypoints, index) is not None
-        for index in (9, 10)
-    )
-    first_line = (
-        f"{state.upper()} person={int(flags.person_present)} "
-        f"phone={int(bool(result.phone_boxes))} wrist={int(wrists_visible)} "
-        f"head_down={int(flags.head_down)}"
-    )
-    second_line = (
-        f"strong={int(flags.phone_strong)} weak={int(flags.phone_weak)} "
-        f"lying={int(flags.lying_pose)}"
-    )
+    if not diagnostics:
+        return frame
+    first_line, second_line = _debug_lines(result, state)
     overlay_bottom = 86 if metrics else 64
     cv2.rectangle(
         frame,
@@ -330,7 +481,7 @@ def draw_debug(result: InferenceResult, state: str, metrics: str = "") -> np.nda
             metrics,
             (16, 78),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.48,
+            0.40,
             (210, 230, 255),
             1,
         )

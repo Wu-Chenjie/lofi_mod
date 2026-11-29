@@ -1,6 +1,4 @@
 using System;
-using System.Linq;
-using System.Reflection;
 using BepInEx.Logging;
 using UnityEngine;
 
@@ -10,9 +8,7 @@ namespace CongyinReminderMod
     {
         private const string FacilityTypeName = "Bulbul.FacilityClickHeroine";
         private readonly ManualLogSource _log;
-        private Type? _facilityType;
-        private MethodInfo? _reactionReady;
-        private bool _metadataLogged;
+        private NativeReactionInvoker? _reaction;
         private string _lastFailure = string.Empty;
         private float _lastFailureAt = -999f;
 
@@ -23,67 +19,50 @@ namespace CongyinReminderMod
 
         public bool TryReact()
         {
-            if (!TryResolveMetadata(out var error))
+            try
             {
-                Warn(error);
+                return TryReactCore();
+            }
+            catch (Exception exception)
+            {
+                Warn("原生点击反应调用异常: " + exception.Message);
                 return false;
             }
+        }
 
-            var target = UnityEngine.Object.FindObjectOfType(_facilityType!);
+        private bool TryReactCore()
+        {
+            if (_reaction == null)
+            {
+                var type = Type.GetType(FacilityTypeName + ", Assembly-CSharp", false);
+                if (type == null)
+                {
+                    Warn("找不到游戏类型 " + FacilityTypeName);
+                    return false;
+                }
+                _reaction = NativeReactionInvoker.Resolve(type, out var resolutionError);
+                if (_reaction == null)
+                {
+                    Warn(resolutionError);
+                    return false;
+                }
+                _log.LogInfo("已解析聪音原生点击反应: " + type.FullName + ".ReactionReady(Click)");
+            }
+
+            var target = UnityEngine.Object.FindObjectOfType(_reaction.FacilityType);
             if (target == null)
             {
                 Warn("当前场景没有 " + FacilityTypeName + " 实例");
                 return false;
             }
-
-            if (!NativeReactionInvoker.TryInvoke(_facilityType!, target, out error))
+            if (!_reaction.TryInvoke(target, out var error))
             {
-                Warn(error.Length > 0 ? error : "ReactionReady(Normal) 当前返回 false");
+                Warn(error.Length > 0 ? error : "ReactionReady(Click) 当前返回 false");
                 return false;
             }
 
+            _log.LogInfo("游戏已接受聪音点击提醒");
             _lastFailure = string.Empty;
-            return true;
-        }
-
-        private bool TryResolveMetadata(out string error)
-        {
-            error = string.Empty;
-            if (_facilityType != null && _reactionReady != null)
-                return true;
-
-            _facilityType = AppDomain.CurrentDomain.GetAssemblies()
-                .Select(assembly => assembly.GetType(FacilityTypeName, false))
-                .FirstOrDefault(type => type != null);
-            if (_facilityType == null)
-            {
-                error = "找不到游戏类型 " + FacilityTypeName;
-                return false;
-            }
-
-            var candidates = _facilityType
-                .GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
-                .Where(method => method.Name == "ReactionReady" && method.ReturnType == typeof(bool))
-                .Where(method =>
-                {
-                    var parameters = method.GetParameters();
-                    return parameters.Length == 1 && parameters[0].ParameterType.IsEnum;
-                })
-                .ToArray();
-            if (candidates.Length != 1)
-            {
-                _facilityType = null;
-                error = candidates.Length == 0
-                    ? "找不到 bool ReactionReady(enum)"
-                    : "ReactionReady(enum) 签名不唯一";
-                return false;
-            }
-            _reactionReady = candidates[0];
-            if (!_metadataLogged)
-            {
-                _metadataLogged = true;
-                _log.LogInfo("已解析聪音原生点击反应: " + _facilityType.FullName + "." + _reactionReady.Name);
-            }
             return true;
         }
 
